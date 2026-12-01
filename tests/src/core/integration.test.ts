@@ -37,7 +37,8 @@ import {
 // `tests/setup.ts`, over every table, request form, method, case rule, and registration order.
 
 describe('router path matrix — the encoder', () => {
-	it('F1: writes each declared pair', () => {
+	// F1
+	it('writes each declared pair', () => {
 		const drift = ENCODER_PAIRS.flatMap(([text, expected]) => {
 			const actual = encodePath(text)
 			return actual === expected ? [] : [{ text, expected, actual }]
@@ -45,7 +46,8 @@ describe('router path matrix — the encoder', () => {
 		expect(drift).toEqual([])
 	})
 
-	it('F2: agrees with the reference encoder over a seeded domain, never throws, and is idempotent', () => {
+	// F2
+	it('agrees with the reference encoder over a seeded domain, never throws, and is idempotent', () => {
 		const samples = buildEncoderSamples(20261116)
 		const drift = samples.flatMap((text) => {
 			const error = captureError(() => encodePath(text))
@@ -64,7 +66,8 @@ describe('router path matrix — the encoder', () => {
 		expect(drift).toEqual([])
 	})
 
-	it('F6: the host rewrites exactly the refused code points beyond the encode set', () => {
+	// F6
+	it('rewrites only the refused code points beyond the encode set on the host', () => {
 		const ascii = Array.from({ length: 0x80 }, (_, code) => String.fromCharCode(code))
 		const rewritten = ascii.filter((char) => {
 			const url = new URL('http://x/')
@@ -76,7 +79,8 @@ describe('router path matrix — the encoder', () => {
 })
 
 describe('router path matrix — Router.match', () => {
-	it('F3: the host parses every URL-door request path back to itself', () => {
+	// F3
+	it('parses every URL-door request path back to itself on the host', () => {
 		const drift = MATRIX_TABLES.flatMap((table) =>
 			buildMatrixRequests(table).flatMap((request) => {
 				const pathname = new URL(`http://x${request.path}`).pathname
@@ -86,98 +90,119 @@ describe('router path matrix — Router.match', () => {
 		expect(drift).toEqual([])
 	})
 
-	for (const table of MATRIX_TABLES) {
-		const distinct = filterDistinctPaths(table.routes)
-		const requests = [
-			...buildMatrixRequests(table).map((request) => ({ ...request, door: 'url' })),
-			...buildTextRequests(table).map((request) => ({ ...request, door: 'text' })),
-		]
-		for (const sensitive of [true, false]) {
-			for (const order of buildMatrixOrders(distinct.length)) {
-				it(`F3: answers the reference on ${table.label}, sensitive ${sensitive}, ${order.label}`, () => {
-					const routes = orderRoutes(distinct, order.indices)
-					const router = createRouter<string>({ sensitive })
-					router.add(routes.map((route) => ({ path: route.path, meta: route.path })))
-					const drift = requests.flatMap((request) => {
-						const text =
-							request.door === 'url' ? new URL(`http://x${request.path}`).pathname : request.path
-						const match = selectReference(routes, request.path, sensitive)
-						const expected =
-							match === undefined ? undefined : { path: match.path, params: match.params }
-						const hit = router.match(text)
-						const actual =
-							hit === undefined ? undefined : { path: hit.path, params: { ...hit.params } }
-						return JSON.stringify(actual) === JSON.stringify(expected)
-							? []
-							: [{ door: request.door, form: request.form, text, expected, actual }]
-					})
-					expect(drift).toEqual([])
-				})
-			}
-		}
-	}
+	describe.for(
+		MATRIX_TABLES.flatMap((table) => {
+			const distinct = filterDistinctPaths(table.routes)
+			const requests = [
+				...buildMatrixRequests(table).map((request) => ({ ...request, door: 'url' })),
+				...buildTextRequests(table).map((request) => ({ ...request, door: 'text' })),
+			]
+			return [true, false].flatMap((sensitive) =>
+				buildMatrixOrders(distinct.length).map(
+					(order) =>
+						[
+							table.label,
+							sensitive,
+							order.label,
+							{ distinct, requests, sensitive, order },
+						] as const,
+				),
+			)
+		}),
+	)('table %s, sensitive %s, %s', ([, , , { distinct, requests, sensitive, order }]) => {
+		// F3
+		it('answers the reference across every door and registration order', () => {
+			const routes = orderRoutes(distinct, order.indices)
+			const router = createRouter<string>({ sensitive })
+			router.add(routes.map((route) => ({ path: route.path, meta: route.path })))
+			const drift = requests.flatMap((request) => {
+				const text =
+					request.door === 'url' ? new URL(`http://x${request.path}`).pathname : request.path
+				const match = selectReference(routes, request.path, sensitive)
+				const expected =
+					match === undefined ? undefined : { path: match.path, params: match.params }
+				const hit = router.match(text)
+				const actual = hit === undefined ? undefined : { path: hit.path, params: { ...hit.params } }
+				return JSON.stringify(actual) === JSON.stringify(expected)
+					? []
+					: [{ door: request.door, form: request.form, text, expected, actual }]
+			})
+			expect(drift).toEqual([])
+		})
+	})
 })
 
 describe('router path matrix — registration order', () => {
-	for (const table of MATRIX_TABLES) {
-		const distinct = filterDistinctPaths(table.routes)
-		const requests = buildMatrixRequests(table)
-		for (const sensitive of [true, false]) {
-			it(`picks one winner in every order unless the top two rank equal on ${table.label}, sensitive ${sensitive}`, () => {
-				const routers = buildMatrixOrders(distinct.length).map((order) => {
-					const routes = orderRoutes(distinct, order.indices)
-					const router = createRouter<string>({ sensitive })
-					router.add(routes.map((route) => ({ path: route.path, meta: route.path })))
-					return { order, routes, router }
-				})
-				const drift = requests.flatMap((request) => {
-					const tied = routers.some(
-						({ routes }) => selectReference(routes, request.path, sensitive)?.tied === true,
-					)
-					const winners = new Set(routers.map(({ router }) => router.match(request.path)?.path))
-					return tied || winners.size === 1 ? [] : [{ path: request.path, winners: [...winners] }]
-				})
-				expect(drift).toEqual([])
+	it.for(
+		MATRIX_TABLES.flatMap((table) => {
+			const distinct = filterDistinctPaths(table.routes)
+			const requests = buildMatrixRequests(table)
+			return [true, false].map(
+				(sensitive) => [table.label, sensitive, { distinct, requests }] as const,
+			)
+		}),
+	)(
+		'picks one winner in every order unless the top two rank equal on %s, sensitive %s',
+		([, sensitive, { distinct, requests }]) => {
+			const routers = buildMatrixOrders(distinct.length).map((order) => {
+				const routes = orderRoutes(distinct, order.indices)
+				const router = createRouter<string>({ sensitive })
+				router.add(routes.map((route) => ({ path: route.path, meta: route.path })))
+				return { order, routes, router }
 			})
-		}
-	}
+			const drift = requests.flatMap((request) => {
+				const tied = routers.some(
+					({ routes }) => selectReference(routes, request.path, sensitive)?.tied === true,
+				)
+				const winners = new Set(routers.map(({ router }) => router.match(request.path)?.path))
+				return tied || winners.size === 1 ? [] : [{ path: request.path, winners: [...winners] }]
+			})
+			expect(drift).toEqual([])
+		},
+	)
 })
 
 describe('router path matrix — Dispatcher.handle', () => {
-	for (const table of MATRIX_TABLES) {
-		const requests = buildMatrixRequests(table)
-		for (const sensitive of [true, false]) {
-			for (const order of buildMatrixOrders(table.routes.length)) {
-				it(`answers the reference on ${table.label}, sensitive ${sensitive}, ${order.label}`, async () => {
-					const routes = orderRoutes(table.routes, order.indices)
-					const cancels = createRecorder<readonly unknown[]>()
-					const handler = createMatrixHandler(cancels)
-					const dispatcher = createDispatcher({ sensitive })
-					dispatcher.add(routes.map((route) => ({ ...route, handler })))
-					const cells = requests.flatMap((request) =>
-						MATRIX_METHODS.map((method) => ({ request, method })),
-					)
-					const drift = await cells.reduce<
-						Promise<ReadonlyArray<{ readonly method: string; readonly path: string }>>
-					>(async (previous, { request, method }) => {
-						const earlier = await previous
-						const expected = dispatchReference(routes, method, request.path, sensitive)
-						const before = cancels.count
-						const response = await dispatcher.handle(
-							new Request(`http://x${request.path}`, { method }),
-							undefined,
-						)
-						const actual = await readMatrixOutcome(response, cancels.count - before)
-						return JSON.stringify(actual) === JSON.stringify(expected)
-							? earlier
-							: [...earlier, { method, path: request.path, expected, actual }]
-					}, Promise.resolve([]))
-					dispatcher.destroy()
-					expect(drift).toEqual([])
-				})
-			}
-		}
-	}
+	it.for(
+		MATRIX_TABLES.flatMap((table) => {
+			const requests = buildMatrixRequests(table)
+			return [true, false].flatMap((sensitive) =>
+				buildMatrixOrders(table.routes.length).map(
+					(order) =>
+						[table.label, sensitive, order.label, { table, requests, sensitive, order }] as const,
+				),
+			)
+		}),
+	)(
+		'answers the reference on %s, sensitive %s, %s',
+		async ([, , , { table, requests, sensitive, order }]) => {
+			const routes = orderRoutes(table.routes, order.indices)
+			const cancels = createRecorder<readonly unknown[]>()
+			const handler = createMatrixHandler(cancels)
+			const dispatcher = createDispatcher({ sensitive })
+			dispatcher.add(routes.map((route) => ({ ...route, handler })))
+			const cells = requests.flatMap((request) =>
+				MATRIX_METHODS.map((method) => ({ request, method })),
+			)
+			const drift = await cells.reduce<
+				Promise<ReadonlyArray<{ readonly method: string; readonly path: string }>>
+			>(async (previous, { request, method }) => {
+				const earlier = await previous
+				const expected = dispatchReference(routes, method, request.path, sensitive)
+				const before = cancels.count
+				const response = await dispatcher.handle(
+					new Request(`http://x${request.path}`, { method }),
+					undefined,
+				)
+				const actual = await readMatrixOutcome(response, cancels.count - before)
+				return JSON.stringify(actual) === JSON.stringify(expected)
+					? earlier
+					: [...earlier, { method, path: request.path, expected, actual }]
+			}, Promise.resolve([]))
+			dispatcher.destroy()
+			expect(drift).toEqual([])
+		},
+	)
 })
 
 describe('router path matrix — registration refusals', () => {
@@ -207,7 +232,8 @@ describe('router path matrix — registration refusals', () => {
 })
 
 describe('router path matrix — the declared path text', () => {
-	it('F4: Router.entries and matchPath read raw path text', () => {
+	// F4
+	it('reads raw path text in Router.entries and matchPath', () => {
 		const router = createRouter<string>()
 		router.add({ path: '/café', meta: 'cafe' })
 		expect(router.entries('/café').map((entry) => entry.path)).toEqual(['/café'])
@@ -215,7 +241,8 @@ describe('router path matrix — the declared path text', () => {
 		expect(matchPath(compilePath('/files/:name'), '/files/a b')).toEqual({ name: 'a b' })
 	})
 
-	it('F5: refuses `\\`, tab, line feed, and carriage return with code pattern at every door', () => {
+	// F5
+	it('refuses `\\`, tab, line feed, and carriage return with code pattern at every door', () => {
 		const refused = REFUSED_PATHS.filter((path) => describeRefusedPoints(path).length > 0)
 		const drift = refused.flatMap((path) => {
 			const compiled = captureError(() => compilePath(path))
@@ -236,7 +263,8 @@ describe('router path matrix — the declared path text', () => {
 		expect(drift).toEqual([])
 	})
 
-	it('F7: folds ASCII letters only under sensitive false', () => {
+	// F7
+	it('folds ASCII letters only under sensitive false', () => {
 		const folded = createRouter<string>({ sensitive: false })
 		const exact = createRouter<string>({ sensitive: true })
 		folded.add({ path: '/café', meta: 'cafe' })
@@ -248,7 +276,8 @@ describe('router path matrix — the declared path text', () => {
 		expect(drift).toEqual([])
 	})
 
-	it('F8: answers `/^w` through a raw `^` and through `%5E`', async () => {
+	// F8
+	it('answers `/^w` through a raw `^` and through `%5E`', async () => {
 		const dispatcher = createDispatcher()
 		dispatcher.add({ method: 'GET', path: '/^w', handler: () => new Response('caret') })
 		const raw = await dispatcher.handle(new Request('http://x/^w'), undefined)
@@ -261,7 +290,8 @@ describe('router path matrix — the declared path text', () => {
 		dispatcher.destroy()
 	})
 
-	it('F10: keys one canonical pattern once, the later handler answering', async () => {
+	// F10
+	it('keys one canonical pattern once, the later handler answering', async () => {
 		const dispatcher = createDispatcher()
 		dispatcher.add({ method: 'GET', path: '/café', handler: () => new Response('raw') })
 		dispatcher.add({ method: 'GET', path: '/caf%C3%A9', handler: () => new Response('encoded') })
@@ -271,7 +301,8 @@ describe('router path matrix — the declared path text', () => {
 		dispatcher.destroy()
 	})
 
-	it('F11: a refused batch registers nothing at any door', () => {
+	// F11
+	it('registers nothing at any door when a batch is refused', () => {
 		const good = { path: '/ok', meta: 'ok' }
 		const bad = { path: '/a\\b', meta: 'bad' }
 		const router = createRouter<string>()
@@ -301,7 +332,8 @@ describe('router path matrix — the declared path text', () => {
 		expect([router.match('/ok'), grouped.match('/g/ok')]).toEqual([undefined, undefined])
 	})
 
-	it('F13: ranks a suffix by its encoded length in every order', () => {
+	// F13
+	it('ranks a suffix by its encoded length in every order', () => {
 		const routes = [
 			{ path: '/e/:aé', meta: 'accent' },
 			{ path: '/e/:b%A9', meta: 'escape' },
@@ -317,7 +349,8 @@ describe('router path matrix — the declared path text', () => {
 		expect(drift).toEqual([])
 	})
 
-	it('F14: keeps escapes as sent: no lowercase-hex hit when sensitive, and `%25` is not `%`', () => {
+	// F14
+	it('keeps escapes as sent: no lowercase-hex hit when sensitive, and `%25` is not `%`', () => {
 		const router = createRouter<string>()
 		router.add([
 			{ path: '/café', meta: 'cafe' },
@@ -332,7 +365,8 @@ describe('router path matrix — the declared path text', () => {
 describe('router path matrix — the encoder cost on untrusted text', () => {
 	// Property: a request full of path-set members costs a bounded multiple of a same-length
 	// plain request, with no per-code-point amplification. The text-door row bounds its growth.
-	it('A1: costs a run of raw `^` a bounded multiple of a run of `a` through Dispatcher.handle', async () => {
+	// A1
+	it('costs a run of raw `^` a bounded multiple of a run of `a` through Dispatcher.handle', async () => {
 		// The precondition: the host URL leaves `^` raw, so the dispatched path reaches the encoder raw.
 		expect(new Request(`http://x/users/${'^'.repeat(3)}`).url).toBe('http://x/users/^^^')
 		const dispatcher = createDispatcher()
@@ -352,7 +386,8 @@ describe('router path matrix — the encoder cost on untrusted text', () => {
 
 	// Property: through the text door, encoding grows linearly in the run for ASCII members, lone
 	// surrogates, astral code points, and a mix, with no superlinear term in either branch.
-	it('A1: grows a raw run through Router.match by a bounded factor from 500 to 2,000 repetitions', () => {
+	// A1
+	it('grows a raw run through Router.match by a bounded factor from 500 to 2,000 repetitions', () => {
 		const router = createRouter<string>()
 		router.add(COST_PATHS.map((path) => ({ path, meta: path })))
 		const drift = COST_UNITS.flatMap(([label, unit, bound]) => {
@@ -365,7 +400,8 @@ describe('router path matrix — the encoder cost on untrusted text', () => {
 })
 
 describe('router path matrix — a `|` literal on Node', () => {
-	it('A2: answers `/a|b` with 200 through Node fetch and a raw socket', async () => {
+	// A2
+	it('answers `/a|b` with 200 through Node fetch and a raw socket', async () => {
 		const dispatcher = createDispatcher()
 		dispatcher.add({ method: 'GET', path: '/a|b', handler: () => new Response('pipe') })
 		const server = createServer((message, response) => {
@@ -396,14 +432,16 @@ describe('router path matrix — a `|` literal on Node', () => {
 })
 
 describe('router path matrix — hand-declared rows', () => {
-	it('W1: refuses a final `*name` carrying a suffix, and captures the bare `*name`', () => {
+	// W1
+	it('refuses a final `*name` carrying a suffix, and captures the bare `*name`', () => {
 		expect(() => compilePath('/files/*rest.json')).toThrow(ContractError)
 		const router = createRouter<string>()
 		router.add({ path: '/files/*rest', meta: 'rest' })
 		expect(router.match('/files/a.json')?.params).toEqual({ rest: 'a.json' })
 	})
 
-	it('W2: ranks `:name.json` above `:name` in both registration orders', () => {
+	// W2
+	it('ranks `:name.json` above `:name` in both registration orders', () => {
 		const forward = createRouter<string>()
 		forward.add([
 			{ path: '/files/:name', meta: 'plain' },
@@ -423,7 +461,8 @@ describe('router path matrix — hand-declared rows', () => {
 		expect(forward.match('/files/report')?.meta).toBe('plain')
 	})
 
-	it('W2: gives a remaining tie to the earlier registration', () => {
+	// W2
+	it('gives a remaining tie to the earlier registration', () => {
 		const router = createRouter<string>()
 		router.add([
 			{ path: '/t/:a.js', meta: 'first' },
@@ -432,7 +471,8 @@ describe('router path matrix — hand-declared rows', () => {
 		expect(router.match('/t/x.js')?.meta).toBe('first')
 	})
 
-	it('W3: refuses a param named for a prototype key, and keeps an ordinary name', () => {
+	// W3
+	it('refuses a param named for a prototype key, and keeps an ordinary name', () => {
 		expect(() => compilePath('/x/:__proto__')).toThrow(ContractError)
 		expect(() => compilePath('/x/:constructor')).toThrow(ContractError)
 		const router = createRouter<string>()
@@ -440,11 +480,13 @@ describe('router path matrix — hand-declared rows', () => {
 		expect(router.match('/x/value')?.params).toEqual({ proto: 'value' })
 	})
 
-	it('W4: refuses a duplicate param name', () => {
+	// W4
+	it('refuses a duplicate param name', () => {
 		expect(() => compilePath('/a/:id/b/:id')).toThrow(ContractError)
 	})
 
-	it('W5: matches a non-ASCII and a space literal through Dispatcher.handle and the encoded match input', async () => {
+	// W5
+	it('matches a non-ASCII and a space literal through Dispatcher.handle and the encoded match input', async () => {
 		const dispatcher = createDispatcher()
 		dispatcher.add([
 			{ method: 'GET', path: '/café', handler: () => new Response('cafe') },
@@ -458,7 +500,8 @@ describe('router path matrix — hand-declared rows', () => {
 		dispatcher.destroy()
 	})
 
-	it('W6: keeps an encoded unreserved letter a miss against its literal', async () => {
+	// W6
+	it('keeps an encoded unreserved letter a miss against its literal', async () => {
 		const dispatcher = createDispatcher()
 		dispatcher.add({ method: 'GET', path: '/users', handler: () => new Response('users') })
 		const encoded = await dispatcher.handle(new Request('http://x/us%65rs'), undefined)
@@ -467,7 +510,8 @@ describe('router path matrix — hand-declared rows', () => {
 		dispatcher.destroy()
 	})
 
-	it('W7: hands a decoded capture over as opaque text', () => {
+	// W7
+	it('hands a decoded capture over as opaque text', () => {
 		const router = createRouter<string>()
 		router.add({ path: '/files/*rest', meta: 'files' })
 		expect(router.match('/files/..%2F..%2Fetc%2Fpasswd')?.params).toEqual({
@@ -476,7 +520,8 @@ describe('router path matrix — hand-declared rows', () => {
 		expect(router.match('/files/a%00b')?.params).toEqual({ rest: 'a\u0000b' })
 	})
 
-	it('W9: carries OPTIONS in the Allow header of a 405', async () => {
+	// W9
+	it('carries OPTIONS in the Allow header of a 405', async () => {
 		const dispatcher = createDispatcher()
 		dispatcher.add({ method: 'GET', path: '/users', handler: () => new Response('ok') })
 		const refused = await dispatcher.handle(
@@ -492,7 +537,8 @@ describe('router path matrix — hand-declared rows', () => {
 		dispatcher.destroy()
 	})
 
-	it('W10: cancels the GET body behind an auto-HEAD answer', async () => {
+	// W10
+	it('cancels the GET body behind an auto-HEAD answer', async () => {
 		const cancels = createRecorder<readonly unknown[]>()
 		const dispatcher = createDispatcher()
 		dispatcher.add({ method: 'GET', path: '/users', handler: createMatrixHandler(cancels) })

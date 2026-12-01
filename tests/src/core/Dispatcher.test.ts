@@ -62,7 +62,7 @@ describe('DispatcherInterface — member shape', () => {
 		expectTypeOf<DispatcherInterface['destroy']>().toBeFunction()
 	})
 
-	it('match() returns a status-discriminated DispatchResult', () => {
+	it('returns a status-discriminated DispatchResult from match', () => {
 		expectTypeOf<ReturnType<DispatcherInterface['match']>>().toHaveProperty('status')
 	})
 })

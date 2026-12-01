@@ -41,7 +41,7 @@ describe('Router — group(prefix) registration', () => {
 		expect(router.entries().map((entry) => entry.path)).toEqual(['/api/a', '/api/b'])
 	})
 
-	it('nested groups concatenate prefixes', () => {
+	it('concatenates prefixes across nested groups', () => {
 		const router = new Router<PageMeta>()
 		const api = router.group('/api')
 		const v1 = api.group('/v1')
@@ -49,7 +49,7 @@ describe('Router — group(prefix) registration', () => {
 		expect(router.match('/api/v1/users')?.meta.page).toBe('list')
 	})
 
-	it('a group is sugar over the SAME registry — grouped routes count toward the parent', () => {
+	it('shares the parent registry so grouped routes count toward the parent', () => {
 		const router = new Router<PageMeta>()
 		const api = router.group('/api')
 		api.add({ path: '/users', meta: { page: 'list' } })
@@ -58,7 +58,7 @@ describe('Router — group(prefix) registration', () => {
 })
 
 describe('Router — dedup-key collision across group prefixes', () => {
-	it('two differently-nested group chains composing the SAME final path collide on a path-based key', () => {
+	it('collides on a path-based key when two differently-nested group chains compose the SAME final path', () => {
 		const router = new Router<PageMeta>({ key: (entry) => entry.path })
 		const flat = router.group('/api/v1')
 		const nested = router.group('/api').group('/v1')

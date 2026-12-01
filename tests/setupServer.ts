@@ -1,17 +1,31 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
-import type { RecorderInterface } from '@orkestrel/test'
+import type {
+	Matrix,
+	MatrixCase,
+	MatrixRow,
+	MatrixValue,
+	RecorderInterface,
+	StateScenario,
+} from '@orkestrel/test'
 import type { DispatcherInterface } from '@src/core'
 import { EventEmitter, once } from 'node:events'
 import http from 'node:http'
 import { Session } from 'node:inspector/promises'
 import net from 'node:net'
+import { join } from 'node:path'
 import { TLSSocket } from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
-import { attempt } from '@orkestrel/contract'
-import { requireValue, resolveRoot, waitForCondition, waitForDelay } from '@orkestrel/test'
+import { attempt, isContractError } from '@orkestrel/contract'
+import {
+	createRecorder,
+	requireValue,
+	resolveRoot,
+	waitForCondition,
+	waitForDelay,
+} from '@orkestrel/test'
 import { createLoopback, readErrorCode } from '@orkestrel/test/server'
 import { createDispatcher } from '@src/core'
 import { buildRequest, sendResponse } from '@src/server'
@@ -1439,5 +1453,641 @@ export async function handleExchange<TState>(
 		await sendResponse(response, target)
 	} catch {
 		if (!target.headersSent && !target.destroyed) target.writeHead(500).end()
+	}
+}
+
+// ── Router matrix verification catalogs & harnesses ──────────────────────────
+//
+// Hot-path dispatch and matching in `src/core/Router.ts` and `src/core/Dispatcher.ts` stay
+// untouched; these frozen catalogs and harnesses back `tests/fixtures/matrices/router.md` in
+// `tests/tree.test.ts`.
+
+/** Names the matrix fixture directory under `tests/fixtures/matrices`. */
+export const MATRICES_DIRECTORY = join(WORKSPACE_ROOT, 'tests', 'fixtures', 'matrices')
+
+/** Lists every lifecycle state of `Dispatcher` and its `Router`. */
+export const ROUTER_STATES = Object.freeze(['empty', 'populated', 'cleared', 'destroyed'] as const)
+
+/** Names one lifecycle state of `Dispatcher` and its `Router`. */
+export type RouterLifecycleState = (typeof ROUTER_STATES)[number]
+
+/** Lists every lifecycle and dispatch event modeled by `router.md`. */
+export const ROUTER_EVENTS = Object.freeze([
+	'add',
+	'group-add',
+	'add-invalid',
+	'clear',
+	'dispatch',
+	'destroy',
+] as const)
+
+/** Names one lifecycle or dispatch event in `router.md`. */
+export type RouterLifecycleEvent = (typeof ROUTER_EVENTS)[number]
+
+/** Lists the HTTP methods exercised by `router.md`. */
+export const ROUTER_METHODS = Object.freeze(['GET', 'HEAD', 'OPTIONS', 'DELETE', 'PURGE'] as const)
+
+/** Names one HTTP method exercised by `router.md`. */
+export type RouterMatrixMethod = (typeof ROUTER_METHODS)[number]
+
+/** Lists the route-match classifications modeled by `router.md`. */
+export const ROUTER_MATCHES = Object.freeze([
+	'exact',
+	'get-only',
+	'other-method',
+	'unmatched',
+] as const)
+
+/** Names one route-match classification in `router.md`. */
+export type RouterMatrixMatch = (typeof ROUTER_MATCHES)[number]
+
+/** Lists the responder configurations modeled by `router.md`. */
+export const ROUTER_RESPONDERS = Object.freeze(['default', 'custom'] as const)
+
+/** Names one responder configuration in `router.md`. */
+export type RouterMatrixResponder = (typeof ROUTER_RESPONDERS)[number]
+
+/** Lists the request-signal abort states modeled by `router.md`. */
+export const ROUTER_ABORTS = Object.freeze(['fresh', 'aborted'] as const)
+
+/** Names one abort state in `router.md`. */
+export type RouterMatrixAbort = (typeof ROUTER_ABORTS)[number]
+
+/** Lists the handler execution outcomes modeled by `router.md`. */
+export const ROUTER_HANDLERS = Object.freeze(['ok', 'throws'] as const)
+
+/** Names one handler execution outcome in `router.md`. */
+export type RouterMatrixHandlerOutcome = (typeof ROUTER_HANDLERS)[number]
+
+/** Lists the spoken-rationale grounding pairs checked against `router.md`. */
+export const ROUTER_SPOKEN: ReadonlyArray<readonly [pattern: RegExp, fields: readonly string[]]> =
+	Object.freeze([
+		[/\bdestroyed\b/iu, ['from']],
+		[/\baborted\b/iu, ['abort']],
+		[/\bthrows\b/iu, ['handler']],
+		[/\bcustom responder\b/iu, ['responder']],
+		[/\bauto-HEAD\b/u, ['method', 'match']],
+		[/\bauto-OPTIONS\b/u, ['method', 'match']],
+	])
+
+/** Represents one realizable dispatch guard assignment for `router.md`. */
+export interface RouterDispatchGuard {
+	readonly method: RouterMatrixMethod
+	readonly match: RouterMatrixMatch
+	readonly responder: RouterMatrixResponder
+	readonly abort: RouterMatrixAbort
+	readonly handler: RouterMatrixHandlerOutcome
+}
+
+/**
+ * Lists every realizable `(method × match × responder × abort × handler)` guard
+ * combination for `scanMatrixTransitions` and `buildRouterMatrixCases`.
+ *
+ * @returns Exhaustive realizable dispatch guard subjects
+ */
+export function buildRouterTransitionGuards(): readonly RouterDispatchGuard[] {
+	return ROUTER_METHODS.flatMap((method) =>
+		ROUTER_MATCHES.flatMap((match) => {
+			if (method === 'PURGE' && match === 'exact') return []
+			if (method === 'GET' && match === 'get-only') return []
+			return ROUTER_RESPONDERS.flatMap((responder) =>
+				ROUTER_ABORTS.flatMap((abort) =>
+					ROUTER_HANDLERS.map((handler) => ({
+						method,
+						match,
+						responder,
+						abort,
+						handler,
+					})),
+				),
+			)
+		}),
+	)
+}
+
+/** Records the observed result of executing one lifecycle or dispatch operation on `Dispatcher`. */
+export interface RouterObservedOutcome {
+	readonly to: RouterLifecycleState
+	readonly status: string | number
+	readonly emitted: string
+	readonly cancelled: string
+	readonly allow: string
+}
+
+/**
+ * Drives real `Dispatcher` and `Router` instances through `router.md` lifecycle transitions
+ * and multi-axis dispatch combinations.
+ */
+export class RouterScenarioHarness {
+	#dispatcher: DispatcherInterface<undefined>
+	#matches: RecorderInterface<readonly [string, string]>
+	#misses: RecorderInterface<readonly [string, string, string]>
+	#cancels: RecorderInterface<readonly unknown[]>
+	#cleared = false
+	#handlerOutcome: RouterMatrixHandlerOutcome = 'ok'
+
+	constructor() {
+		this.#matches = createRecorder<readonly [string, string]>()
+		this.#misses = createRecorder<readonly [string, string, string]>()
+		this.#cancels = createRecorder<readonly unknown[]>()
+		this.#dispatcher = this.#create('default')
+	}
+
+	/** Reads the current lifecycle state of the active `Dispatcher`. */
+	readState(): RouterLifecycleState {
+		if (this.#dispatcher.emitter.destroyed) return 'destroyed'
+		if (this.#dispatcher.router.count > 0) return 'populated'
+		return this.#cleared ? 'cleared' : 'empty'
+	}
+
+	/** Arranges the harness into the requested lifecycle state and responder configuration. */
+	arrange(state: RouterLifecycleState, responder: RouterMatrixResponder = 'default'): void {
+		this.#dispatcher.destroy()
+		this.#matches = createRecorder<readonly [string, string]>()
+		this.#misses = createRecorder<readonly [string, string, string]>()
+		this.#cancels = createRecorder<readonly unknown[]>()
+		this.#cleared = false
+		this.#handlerOutcome = 'ok'
+		this.#dispatcher = this.#create(responder)
+		if (state === 'empty') return
+		this.#seedRoutes()
+		if (state === 'cleared') {
+			this.#dispatcher.router.clear()
+			this.#cleared = true
+			return
+		}
+		if (state === 'destroyed') {
+			this.#dispatcher.destroy()
+		}
+	}
+
+	/** Executes one lifecycle event or dispatch guard against the real `Dispatcher`. */
+	async apply(
+		event: RouterLifecycleEvent,
+		guard?: RouterDispatchGuard,
+	): Promise<RouterObservedOutcome> {
+		if (event === 'add') return this.#applyAdd()
+		if (event === 'group-add') return this.#applyGroupAdd()
+		if (event === 'add-invalid') return this.#applyInvalidAdd()
+		if (event === 'clear') return this.#applyClear()
+		if (event === 'destroy') return this.#applyDestroy()
+		return this.#applyDispatch(
+			guard ?? {
+				method: 'GET',
+				match: 'exact',
+				responder: 'default',
+				abort: 'fresh',
+				handler: 'ok',
+			},
+		)
+	}
+
+	/** Releases the current dispatcher instance. */
+	destroy(): void {
+		this.#dispatcher.destroy()
+	}
+
+	#create(responder: RouterMatrixResponder): DispatcherInterface<undefined> {
+		const matches = this.#matches
+		const misses = this.#misses
+		if (responder === 'custom') {
+			return createDispatcher({
+				on: {
+					match: matches.handler,
+					miss: misses.handler,
+				},
+				unmatched: () => new Response('custom unmatched', { status: 410 }),
+				unmethoded: () => new Response('custom unmethoded', { status: 501 }),
+			})
+		}
+		return createDispatcher({
+			on: {
+				match: matches.handler,
+				miss: misses.handler,
+			},
+		})
+	}
+
+	#seedRoutes(): void {
+		this.#dispatcher.add([
+			{ method: 'GET', path: '/exact-get', handler: (request) => this.#buildStream(request) },
+			{ method: 'HEAD', path: '/exact-head', handler: (request) => this.#buildStream(request) },
+			{
+				method: 'OPTIONS',
+				path: '/exact-options',
+				handler: (request) => this.#buildStream(request),
+			},
+			{
+				method: 'DELETE',
+				path: '/exact-delete',
+				handler: (request) => this.#buildStream(request),
+			},
+			{ method: 'GET', path: '/get-only', handler: (request) => this.#buildStream(request) },
+			{ method: 'POST', path: '/other-only', handler: (request) => this.#buildStream(request) },
+		])
+	}
+
+	#buildStream(request: Request): Response {
+		if (this.#handlerOutcome === 'throws') throw new Error('handler failed')
+		const cancels = this.#cancels
+		const status = request.signal.aborted ? 499 : 200
+		const body = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array([1, 2, 3]))
+			},
+			cancel() {
+				cancels.handler('cancelled')
+			},
+		})
+		return new Response(body, { status })
+	}
+
+	#applyAdd(): RouterObservedOutcome {
+		this.#dispatcher.add({
+			method: 'GET',
+			path: '/added',
+			handler: () => new Response('added'),
+		})
+		return {
+			to: this.readState(),
+			status: 'applied',
+			emitted: 'silent',
+			cancelled: 'kept',
+			allow: 'absent',
+		}
+	}
+
+	#applyGroupAdd(): RouterObservedOutcome {
+		this.#dispatcher.group('/api').add({
+			method: 'GET',
+			path: '/grouped',
+			handler: () => new Response('grouped'),
+		})
+		return {
+			to: this.readState(),
+			status: 'applied',
+			emitted: 'silent',
+			cancelled: 'kept',
+			allow: 'absent',
+		}
+	}
+
+	#applyInvalidAdd(): RouterObservedOutcome {
+		const result = attempt(() =>
+			this.#dispatcher.add({
+				method: 'GET',
+				path: '/bad\\path',
+				handler: () => new Response('bad'),
+			}),
+		)
+		if (result.success || !isContractError(result.error)) {
+			throw new Error('expected invalid registration to throw ContractError')
+		}
+		return {
+			to: this.readState(),
+			status: 'refused',
+			emitted: 'silent',
+			cancelled: 'kept',
+			allow: 'absent',
+		}
+	}
+
+	#applyClear(): RouterObservedOutcome {
+		const prior = this.readState()
+		this.#dispatcher.router.clear()
+		if (prior === 'populated' || prior === 'cleared') this.#cleared = true
+		return {
+			to: this.readState(),
+			status: 'applied',
+			emitted: 'silent',
+			cancelled: 'kept',
+			allow: 'absent',
+		}
+	}
+
+	#applyDestroy(): RouterObservedOutcome {
+		this.#dispatcher.destroy()
+		return {
+			to: this.readState(),
+			status: 'applied',
+			emitted: 'silent',
+			cancelled: 'kept',
+			allow: 'absent',
+		}
+	}
+
+	async #applyDispatch(guard: RouterDispatchGuard): Promise<RouterObservedOutcome> {
+		this.#handlerOutcome = guard.handler
+		const matchesBefore = this.#matches.count
+		const missesBefore = this.#misses.count
+		const cancelsBefore = this.#cancels.count
+		const pathname = this.#resolveDispatchPathname(guard.method, guard.match)
+		const controller = new AbortController()
+		if (guard.abort === 'aborted') controller.abort()
+		const request = new Request(`http://x${pathname}`, {
+			method: guard.method,
+			signal: controller.signal,
+		})
+		try {
+			const response = await this.#dispatcher.handle(request, undefined)
+			const emitted =
+				this.#matches.count > matchesBefore
+					? 'match'
+					: this.#misses.count > missesBefore
+						? 'miss'
+						: 'silent'
+			const status =
+				guard.responder === 'custom' && (response.status === 410 || response.status === 501)
+					? 'custom'
+					: response.status
+			const allow = response.headers.has('allow') ? 'present' : 'absent'
+			const cancelled = this.#cancels.count > cancelsBefore ? 'cancelled' : 'kept'
+			if (response.body !== null) await response.body.cancel()
+			return {
+				to: this.readState(),
+				status,
+				emitted,
+				cancelled,
+				allow,
+			}
+		} catch {
+			const emitted =
+				this.#matches.count > matchesBefore
+					? 'match'
+					: this.#misses.count > missesBefore
+						? 'miss'
+						: 'silent'
+			return {
+				to: this.readState(),
+				status: 'thrown',
+				emitted,
+				cancelled: 'kept',
+				allow: 'absent',
+			}
+		}
+	}
+
+	#resolveDispatchPathname(method: RouterMatrixMethod, match: RouterMatrixMatch): string {
+		if (match === 'exact') {
+			if (method === 'HEAD') return '/exact-head'
+			if (method === 'OPTIONS') return '/exact-options'
+			if (method === 'DELETE') return '/exact-delete'
+			return '/exact-get'
+		}
+		if (match === 'get-only') return '/get-only'
+		if (match === 'other-method') return '/other-only'
+		return '/missing'
+	}
+}
+
+/**
+ * Builds typed `StateScenario` entries covering every lifecycle transition in `router.md`
+ * (including `dispatch` transitions) against real `Dispatcher` and `Router` instances.
+ *
+ * @returns The ordered state scenarios
+ */
+export function buildRouterMatrixScenarios(): ReadonlyArray<
+	StateScenario<RouterLifecycleState, RouterLifecycleEvent, RouterScenarioHarness>
+> {
+	const transitions: ReadonlyArray<
+		readonly [RouterLifecycleState, RouterLifecycleEvent, RouterLifecycleState]
+	> = [
+		['empty', 'add', 'populated'],
+		['empty', 'group-add', 'populated'],
+		['empty', 'add-invalid', 'empty'],
+		['empty', 'clear', 'empty'],
+		['empty', 'dispatch', 'empty'],
+		['empty', 'destroy', 'destroyed'],
+		['populated', 'add', 'populated'],
+		['populated', 'group-add', 'populated'],
+		['populated', 'add-invalid', 'populated'],
+		['populated', 'clear', 'cleared'],
+		['populated', 'dispatch', 'populated'],
+		['populated', 'destroy', 'destroyed'],
+		['cleared', 'add', 'populated'],
+		['cleared', 'group-add', 'populated'],
+		['cleared', 'add-invalid', 'cleared'],
+		['cleared', 'clear', 'cleared'],
+		['cleared', 'dispatch', 'cleared'],
+		['cleared', 'destroy', 'destroyed'],
+		['destroyed', 'add', 'destroyed'],
+		['destroyed', 'group-add', 'destroyed'],
+		['destroyed', 'add-invalid', 'destroyed'],
+		['destroyed', 'clear', 'destroyed'],
+		['destroyed', 'dispatch', 'destroyed'],
+		['destroyed', 'destroy', 'destroyed'],
+	]
+	return transitions.map(([from, event, to]) => ({
+		transition: {
+			name: `${from} + ${event} -> ${to}`,
+			from,
+			event,
+			to,
+		},
+		arrange: (harness, state) => harness.arrange(state),
+		act: async (harness, action) => {
+			await harness.apply(action)
+		},
+		assert: (harness, expected) => {
+			if (harness.readState() !== expected) {
+				throw new Error(`expected state "${expected}", got "${harness.readState()}"`)
+			}
+		},
+	}))
+}
+
+/**
+ * Drives real `Dispatcher` and `Router` instances over every lifecycle event and every
+ * realizable dispatch guard combination, returning observed `MatrixCase` records.
+ *
+ * @returns Observed `(subject, observed)` cases covering every active row of `router.md`
+ */
+export async function buildRouterMatrixCases(): Promise<readonly MatrixCase[]> {
+	const harness = new RouterScenarioHarness()
+	const guards = buildRouterTransitionGuards()
+	const lifecycleEvents: readonly RouterLifecycleEvent[] = [
+		'add',
+		'group-add',
+		'add-invalid',
+		'clear',
+		'destroy',
+	]
+	const cases: MatrixCase[] = []
+	try {
+		for (const from of ROUTER_STATES) {
+			for (const event of lifecycleEvents) {
+				harness.arrange(from)
+				const observed = await harness.apply(event)
+				cases.push({
+					label: `${from}:${event}`,
+					subject: { from, event },
+					observed: { ...observed },
+				})
+			}
+			for (const guard of guards) {
+				harness.arrange(from, guard.responder)
+				const observed = await harness.apply('dispatch', guard)
+				cases.push({
+					label: `${from}:dispatch:${guard.method}:${guard.match}:${guard.responder}:${guard.abort}:${guard.handler}`,
+					subject: { from, event: 'dispatch', ...guard },
+					observed: { ...observed },
+				})
+			}
+		}
+		return cases
+	} finally {
+		harness.destroy()
+	}
+}
+
+// ── Matrix planted-fault helpers (track for @orkestrel/test@0.0.47 replacement) ─
+
+/**
+ * Returns a copy of `matrix` with the named row removed, so missing-cell and uncovered-case
+ * negative controls can verify scanner detection.
+ *
+ * @param matrix - The parsed matrix to mutate in memory
+ * @param rowId - The row identifier to drop
+ * @returns The mutated matrix copy
+ */
+export function dropMatrixRow(matrix: Matrix, rowId: string): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.filter((row) => row.id !== rowId),
+	}
+}
+
+/**
+ * Returns a copy of `matrix` with a duplicate conflicting row appended for `rowId`, setting
+ * `outcomeKey` to `value` so conflict detection fires with a concrete witness.
+ *
+ * @param matrix - The parsed matrix to mutate in memory
+ * @param rowId - The existing row identifier to clone and conflict
+ * @param outcomeKey - The outcome column name to alter
+ * @param value - The conflicting scalar outcome value
+ * @returns The mutated matrix copy
+ */
+export function conflictMatrixOutcome(
+	matrix: Matrix,
+	rowId: string,
+	outcomeKey: string,
+	value: MatrixValue,
+): Matrix {
+	const target = requireValue(
+		matrix.rows.find((row) => row.id === rowId),
+		`matrix row ${rowId}`,
+	)
+	const clone: MatrixRow = {
+		...target,
+		id: `${matrix.scope}-9999`,
+		outcomes: target.outcomes.map((outcome) =>
+			outcome.key === outcomeKey ? { ...outcome, value } : outcome,
+		),
+	}
+	return {
+		...matrix,
+		rows: [...matrix.rows, clone],
+	}
+}
+
+/**
+ * Returns a copy of `matrix` whose rows starting from `state` always transition back to
+ * `state`, creating a reachable non-terminal sink for deadlock detection.
+ *
+ * @param matrix - The parsed matrix to mutate in memory
+ * @param state - The state to trap into a self-loop sink
+ * @returns The mutated matrix copy
+ */
+export function createMatrixDeadlock(matrix: Matrix, state: MatrixValue): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.map((row) => {
+			const checksState = row.checks.some(
+				(check) =>
+					check.field === 'from' &&
+					(Array.isArray(check.value) ? check.value.includes(state) : check.value === state),
+			)
+			if (!checksState) return row
+			return {
+				...row,
+				outcomes: row.outcomes.map((outcome) =>
+					outcome.key === 'to' ? { ...outcome, value: state } : outcome,
+				),
+			}
+		}),
+	}
+}
+
+/**
+ * Returns a copy of `matrix` whose transitions targeting `hiddenState` are redirected to
+ * `fallbackState`, making `hiddenState` unreachable from `initial`.
+ *
+ * @param matrix - The parsed matrix to mutate in memory
+ * @param hiddenState - The state to isolate from incoming transitions
+ * @param fallbackState - The state that replaces `hiddenState` as target
+ * @returns The mutated matrix copy
+ */
+export function createMatrixUnreachable(
+	matrix: Matrix,
+	hiddenState: MatrixValue,
+	fallbackState: MatrixValue,
+): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.map((row) => ({
+			...row,
+			outcomes: row.outcomes.map((outcome) =>
+				outcome.key === 'to' && outcome.value === hiddenState
+					? { ...outcome, value: fallbackState }
+					: outcome,
+			),
+		})),
+	}
+}
+
+/**
+ * Returns a copy of `matrix` with `omittedValue` stripped from every condition check on
+ * `column`, so `scanMatrixUnlisted` detects the omitted catalog entry.
+ *
+ * @param matrix - The parsed matrix to mutate in memory
+ * @param column - The condition column name
+ * @param omittedValue - The catalog value to strip
+ * @returns The mutated matrix copy
+ */
+export function omitMatrixCatalogValue(
+	matrix: Matrix,
+	column: string,
+	omittedValue: MatrixValue,
+): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.flatMap((row) => {
+			const updated = row.checks.flatMap((check) => {
+				if (check.field !== column) return [check]
+				if (Array.isArray(check.value)) {
+					const kept = check.value.filter((item) => item !== omittedValue)
+					if (kept.length === 0) return []
+					return [{ ...check, value: kept.length === 1 ? (kept[0] ?? omittedValue) : kept }]
+				}
+				return check.value === omittedValue ? [] : [check]
+			})
+			return updated.length === row.checks.length ? [{ ...row, checks: updated }] : []
+		}),
+	}
+}
+
+/**
+ * Returns a copy of `matrix` whose `rowId` carries `why` prose referencing an unchecked
+ * concept, so `scanMatrixSpoken` detects the ungrounded rationale.
+ *
+ * @param matrix - The parsed matrix to mutate in memory
+ * @param rowId - The row identifier to alter
+ * @param why - The ungrounded rationale text
+ * @returns The mutated matrix copy
+ */
+export function ungroundMatrixSpoken(matrix: Matrix, rowId: string, why: string): Matrix {
+	return {
+		...matrix,
+		rows: matrix.rows.map((row) => (row.id === rowId ? { ...row, why } : row)),
 	}
 }

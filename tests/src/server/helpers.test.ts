@@ -381,7 +381,7 @@ describe('buildRequest', () => {
 		expect(reason.message).toBe('request to /x disconnected before completion')
 	})
 
-	it('does not abort or retain its response close listener after a normal response', async () => {
+	it('skips abort and retains no response close listener after a normal response', async () => {
 		const captured = createRecorder<[Request]>()
 		const closed = Promise.withResolvers<number>()
 		const server = await startServer((incoming, response) => {

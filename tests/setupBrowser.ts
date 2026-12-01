@@ -1,5 +1,6 @@
 import type { NavigatorInterface, NavigatorOptions } from '../src/browser/types.js'
-import type { RecorderInterface } from '@orkestrel/test'
+import type { MatrixCase, RecorderInterface, StateScenario } from '@orkestrel/test'
+import type { NavigatorLifecycleEvent, NavigatorLifecycleState } from './setup.js'
 import { createRecorder, waitForDelay, waitForEvent } from '@orkestrel/test'
 import { createRouter } from '@src/core'
 import { createEmitter } from '@orkestrel/emitter'
@@ -340,4 +341,484 @@ export function buildDoorRoutes(first: string): readonly PageRoute[] {
 		path,
 		meta: { page: path },
 	}))
+}
+
+// ── Navigator matrix browser harness ─────────────────────────────────────────
+
+/** Represents one guard assignment driven against `Navigator` in Chromium. */
+export interface NavigatorMatrixGuard {
+	readonly guard: 'unguarded' | 'async'
+	readonly match: 'hit' | 'miss'
+	readonly source: 'request' | 'browser'
+	readonly indexed: 'indexed' | 'unindexed'
+}
+
+/** Records the observed result of driving one `Navigator` transition in Chromium. */
+export interface NavigatorObservedOutcome {
+	readonly to: NavigatorLifecycleState
+	readonly committed: 'committed' | 'unchanged'
+	readonly restored: 'restored' | 'stayed'
+}
+
+/**
+ * Drives real `Navigator` instances in Chromium through every lifecycle state and event of
+ * `tests/fixtures/matrices/navigator.md`.
+ */
+export class NavigatorScenarioHarness {
+	readonly #navigators: Array<NavigatorInterface<PageMeta>> = []
+	#navigator: NavigatorInterface<PageMeta> | undefined
+	#events = createRecorder<readonly [unknown]>()
+	#pending: PromiseWithResolvers<boolean> | undefined
+	#guardMode: 'unguarded' | 'async' = 'unguarded'
+	#hasGuard = false
+	#started = false
+	#restoring = false
+	#source: 'request' | 'browser' = 'request'
+	#indexed: 'indexed' | 'unindexed' = 'indexed'
+
+	/** Reads the current lifecycle state of the active `Navigator`. */
+	readState(): NavigatorLifecycleState {
+		if (this.#navigator === undefined || this.#navigator.emitter.destroyed) return 'destroyed'
+		if (this.#restoring) return 'restoring'
+		if (this.#pending !== undefined) return this.#started ? 'guarding' : 'idle-guarding'
+		return this.#started ? 'listening' : 'idle'
+	}
+
+	/** Arranges a real `Navigator` into the requested lifecycle state. */
+	async arrange(
+		state: NavigatorLifecycleState,
+		options?: Partial<NavigatorMatrixGuard>,
+	): Promise<void> {
+		await this.destroy()
+		this.#guardMode = options?.guard ?? 'unguarded'
+		this.#source = options?.source ?? 'request'
+		this.#indexed = options?.indexed ?? 'indexed'
+		this.#started = false
+		this.#restoring = false
+		this.#pending = undefined
+		this.#events = createRecorder<readonly [unknown]>()
+
+		if (state === 'idle') {
+			settleHistory('/a')
+			this.#navigator = this.#create(this.#guardMode === 'async')
+			return
+		}
+		if (state === 'idle-guarding') {
+			settleHistory('/a')
+			this.#guardMode = 'async'
+			this.#navigator = this.#create(true)
+			this.#navigator.navigate('/b')
+			return
+		}
+		if (state === 'listening') {
+			settleHistory('/a')
+			const guardBefore = this.#guardMode
+			this.#guardMode = 'unguarded'
+			this.#navigator = this.#create(guardBefore === 'async')
+			this.#navigator.start()
+			if (guardBefore === 'async') await waitForDelay()
+			this.#started = true
+			this.#guardMode = guardBefore
+			return
+		}
+		if (state === 'guarding') {
+			await this.#arrangeGuarding()
+			return
+		}
+		if (state === 'restoring') {
+			await this.#arrangeRestoring()
+			return
+		}
+		settleHistory('/a')
+		this.#navigator = this.#create(false)
+		this.#navigator.destroy()
+	}
+
+	/** Applies one lifecycle event against the real `Navigator` and observes its outcome. */
+	async apply(
+		event: NavigatorLifecycleEvent,
+		guard?: Partial<NavigatorMatrixGuard>,
+	): Promise<NavigatorObservedOutcome> {
+		if (guard?.guard !== undefined) this.#guardMode = guard.guard
+		if (guard?.source !== undefined) this.#source = guard.source
+		if (guard?.indexed !== undefined) this.#indexed = guard.indexed
+		const match = guard?.match ?? 'hit'
+		if (event === 'start') return await this.#applyStart(match)
+		if (event === 'stop') return this.#applyStop()
+		if (event === 'navigate') return await this.#applyNavigate(match)
+		if (event === 'arrival') return await this.#applyArrival(match)
+		if (event === 'verdict-allow') return await this.#applyVerdictAllow()
+		if (event === 'verdict-veto') return await this.#applyVerdictVeto()
+		if (event === 'guard-throw') return await this.#applyGuardThrow()
+		return this.#applyDestroy()
+	}
+
+	/** Destroys tracked navigators and settles any pending restore popstate. */
+	async destroy(): Promise<void> {
+		const restoring = this.#restoring
+		this.#pending?.resolve(false)
+		this.#pending = undefined
+		if (restoring) await waitForHistory('popstate')
+		drainNavigators(this.#navigators)
+		this.#navigator = undefined
+		this.#started = false
+		this.#restoring = false
+		await waitForDelay(10)
+		settleHistory('/')
+	}
+
+	#create(withGuard: boolean): NavigatorInterface<PageMeta> {
+		this.#hasGuard = withGuard
+		const navigator = withGuard
+			? createNavigator<PageMeta>({
+					routes: GUARD_ROUTES,
+					history: true,
+					fallback: '/ghost',
+					on: { navigate: this.#events.handler },
+					error: () => {},
+					guard: () => this.#runGuard(),
+				})
+			: createNavigator<PageMeta>({
+					routes: GUARD_ROUTES,
+					history: true,
+					fallback: '/ghost',
+					on: { navigate: this.#events.handler },
+					error: () => {},
+				})
+		this.#navigators.push(navigator)
+		return navigator
+	}
+
+	#runGuard(): boolean | Promise<boolean> {
+		if (this.#guardMode === 'unguarded') return true
+		const deferred = Promise.withResolvers<boolean>()
+		this.#pending = deferred
+		return deferred.promise
+	}
+
+	async #arrangeGuarding(): Promise<void> {
+		settleHistory('/a')
+		this.#guardMode = 'unguarded'
+		const navigator = this.#create(true)
+		this.#navigator = navigator
+		navigator.start()
+		await waitForDelay()
+		this.#started = true
+		if (this.#source === 'browser') {
+			navigator.navigate('/b')
+			await waitForDelay()
+			this.#guardMode = 'async'
+			const arrived = waitForHistory('popstate')
+			if (this.#indexed === 'unindexed') {
+				window.history.replaceState(null, '', '/c')
+				window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+			} else {
+				window.history.back()
+			}
+			await arrived
+			return
+		}
+		this.#guardMode = 'async'
+		navigator.navigate('/b')
+	}
+
+	async #arrangeRestoring(): Promise<void> {
+		settleHistory('/a')
+		this.#guardMode = 'unguarded'
+		const navigator = this.#create(true)
+		this.#navigator = navigator
+		navigator.start()
+		await waitForDelay()
+		this.#started = true
+		navigator.navigate('/b')
+		await waitForDelay()
+		this.#guardMode = 'async'
+		const arrived = waitForHistory('popstate')
+		window.history.back()
+		await arrived
+		const pending = this.#pending
+		this.#pending = undefined
+		pending?.resolve(false)
+		await Promise.resolve()
+		await Promise.resolve()
+		await Promise.resolve()
+		await Promise.resolve()
+		this.#restoring = true
+	}
+
+	async #applyStart(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
+		const navigator = this.#navigator
+		if (navigator === undefined || navigator.emitter.destroyed) {
+			navigator?.start()
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		if (this.#started) {
+			navigator.start()
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		const before = this.#events.count
+		settleHistory(match === 'hit' ? '/b' : '/missing')
+		this.#pending = undefined
+		navigator.start()
+		if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
+		this.#started = true
+		return {
+			to: this.readState(),
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
+			restored: 'stayed',
+		}
+	}
+
+	#applyStop(): NavigatorObservedOutcome {
+		const navigator = this.#navigator
+		if (navigator === undefined || navigator.emitter.destroyed) {
+			navigator?.stop()
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		if (!this.#started) {
+			navigator.stop()
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		navigator.stop()
+		this.#started = false
+		this.#restoring = false
+		this.#pending = undefined
+		return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+	}
+
+	async #applyNavigate(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
+		const navigator = this.#navigator
+		if (navigator === undefined || navigator.emitter.destroyed) {
+			navigator?.navigate('/b')
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		const before = this.#events.count
+		this.#pending = undefined
+		this.#restoring = false
+		navigator.navigate(match === 'hit' ? '/c' : '/missing')
+		if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
+		return {
+			to: this.readState(),
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
+			restored: 'stayed',
+		}
+	}
+
+	async #applyArrival(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
+		const navigator = this.#navigator
+		if (navigator === undefined || navigator.emitter.destroyed || !this.#started) {
+			window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		if (this.#restoring) {
+			await waitForHistory('popstate')
+			this.#restoring = false
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		const before = this.#events.count
+		this.#pending = undefined
+		const target = match === 'hit' ? '/d' : '/missing'
+		window.history.replaceState({ index: 5 }, '', target)
+		const landed = waitForHistory('popstate')
+		window.dispatchEvent(new PopStateEvent('popstate', { state: { index: 5 } }))
+		await landed
+		return {
+			to: this.readState(),
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
+			restored: 'stayed',
+		}
+	}
+
+	async #applyVerdictAllow(): Promise<NavigatorObservedOutcome> {
+		const pending = this.#pending
+		if (pending === undefined) {
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		const before = this.#events.count
+		this.#pending = undefined
+		pending.resolve(true)
+		await waitForDelay()
+		return {
+			to: this.readState(),
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
+			restored: 'stayed',
+		}
+	}
+
+	async #applyVerdictVeto(): Promise<NavigatorObservedOutcome> {
+		const pending = this.#pending
+		if (pending === undefined) {
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		this.#pending = undefined
+		pending.resolve(false)
+		await Promise.resolve()
+		const willRestore = this.#started && this.#source === 'browser' && this.#indexed === 'indexed'
+		if (willRestore) this.#restoring = true
+		return {
+			to: this.readState(),
+			committed: 'unchanged',
+			restored: willRestore ? 'restored' : 'stayed',
+		}
+	}
+
+	async #applyGuardThrow(): Promise<NavigatorObservedOutcome> {
+		const pending = this.#pending
+		if (pending === undefined) {
+			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		}
+		this.#pending = undefined
+		pending.reject(new Error('guard rejected'))
+		await Promise.resolve()
+		await Promise.resolve()
+		const willRestore = this.#started && this.#source === 'browser' && this.#indexed === 'indexed'
+		if (willRestore) this.#restoring = true
+		return {
+			to: this.readState(),
+			committed: 'unchanged',
+			restored: willRestore ? 'restored' : 'stayed',
+		}
+	}
+
+	#applyDestroy(): NavigatorObservedOutcome {
+		this.#navigator?.destroy()
+		this.#pending = undefined
+		this.#started = false
+		this.#restoring = false
+		return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+	}
+}
+
+/**
+ * Builds typed `StateScenario` entries covering core lifecycle transitions of `navigator.md`
+ * against real `Navigator` instances in Chromium.
+ *
+ * @returns Ordered `StateScenario` definitions
+ */
+export function buildNavigatorMatrixScenarios(): ReadonlyArray<
+	StateScenario<NavigatorLifecycleState, NavigatorLifecycleEvent, NavigatorScenarioHarness>
+> {
+	const transitions: ReadonlyArray<
+		readonly [
+			NavigatorLifecycleState,
+			NavigatorLifecycleEvent,
+			NavigatorLifecycleState,
+			Partial<NavigatorMatrixGuard>,
+		]
+	> = [
+		['idle', 'start', 'listening', { guard: 'unguarded', match: 'hit' }],
+		['idle', 'start', 'guarding', { guard: 'async', match: 'hit' }],
+		['idle', 'navigate', 'idle-guarding', { guard: 'async', match: 'hit' }],
+		['idle-guarding', 'verdict-allow', 'idle', {}],
+		['idle-guarding', 'verdict-veto', 'idle', {}],
+		['idle-guarding', 'stop', 'idle-guarding', {}],
+		['listening', 'navigate', 'guarding', { guard: 'async', match: 'hit' }],
+		['listening', 'stop', 'idle', {}],
+		['guarding', 'verdict-allow', 'listening', { source: 'request' }],
+		['guarding', 'verdict-veto', 'restoring', { source: 'browser', indexed: 'indexed' }],
+		['guarding', 'guard-throw', 'listening', { source: 'request' }],
+		['restoring', 'arrival', 'listening', {}],
+		['restoring', 'stop', 'idle', {}],
+		['listening', 'destroy', 'destroyed', {}],
+		['destroyed', 'start', 'destroyed', {}],
+	]
+	return transitions.map(([from, event, to, guard]) => ({
+		transition: {
+			name: `${from} + ${event} -> ${to}`,
+			from,
+			event,
+			to,
+		},
+		arrange: async (harness, state) => {
+			await harness.arrange(state, guard)
+		},
+		act: async (harness, action) => {
+			await harness.apply(action, guard)
+		},
+		assert: (harness, expected) => {
+			if (harness.readState() !== expected) {
+				throw new Error(`expected state "${expected}", got "${harness.readState()}"`)
+			}
+		},
+	}))
+}
+
+/**
+ * Drives real `Navigator` instances in Chromium across representative cases covering every row
+ * of `tests/fixtures/matrices/navigator.md`.
+ *
+ * @returns Observed `MatrixCase` records
+ */
+export async function buildNavigatorMatrixCases(): Promise<readonly MatrixCase[]> {
+	const entries: ReadonlyArray<
+		readonly [NavigatorLifecycleState, NavigatorLifecycleEvent, Partial<NavigatorMatrixGuard>]
+	> = [
+		['idle', 'start', { guard: 'unguarded', match: 'hit' }],
+		['idle', 'start', { guard: 'async', match: 'miss' }],
+		['idle', 'start', { guard: 'async', match: 'hit' }],
+		['idle-guarding', 'start', { guard: 'unguarded', match: 'hit' }],
+		['listening', 'start', {}],
+		['guarding', 'start', {}],
+		['restoring', 'start', {}],
+		['idle', 'stop', {}],
+		['idle-guarding', 'stop', {}],
+		['listening', 'stop', {}],
+		['guarding', 'stop', {}],
+		['restoring', 'stop', {}],
+		['idle', 'destroy', {}],
+		['destroyed', 'start', {}],
+		['destroyed', 'stop', {}],
+		['destroyed', 'navigate', {}],
+		['destroyed', 'arrival', {}],
+		['destroyed', 'verdict-allow', {}],
+		['destroyed', 'verdict-veto', {}],
+		['destroyed', 'guard-throw', {}],
+		['destroyed', 'destroy', {}],
+		['idle', 'navigate', { guard: 'unguarded', match: 'hit' }],
+		['idle', 'navigate', { guard: 'unguarded', match: 'miss' }],
+		['idle', 'navigate', { guard: 'async', match: 'hit' }],
+		['listening', 'navigate', { guard: 'unguarded', match: 'hit' }],
+		['listening', 'navigate', { guard: 'unguarded', match: 'miss' }],
+		['listening', 'navigate', { guard: 'async', match: 'hit' }],
+		['idle', 'arrival', {}],
+		['idle-guarding', 'arrival', {}],
+		['listening', 'arrival', { guard: 'unguarded', match: 'hit' }],
+		['listening', 'arrival', { guard: 'unguarded', match: 'miss' }],
+		['listening', 'arrival', { guard: 'async', match: 'hit' }],
+		['restoring', 'arrival', {}],
+		['idle', 'verdict-allow', {}],
+		['listening', 'verdict-veto', {}],
+		['restoring', 'guard-throw', {}],
+		['idle-guarding', 'verdict-allow', {}],
+		['idle-guarding', 'verdict-veto', {}],
+		['idle-guarding', 'guard-throw', {}],
+		['guarding', 'verdict-allow', { source: 'request', indexed: 'indexed' }],
+		['guarding', 'verdict-veto', { source: 'request', indexed: 'indexed' }],
+		['guarding', 'verdict-veto', { source: 'browser', indexed: 'unindexed' }],
+		['guarding', 'verdict-veto', { source: 'browser', indexed: 'indexed' }],
+		['guarding', 'guard-throw', { source: 'browser', indexed: 'indexed' }],
+	]
+	const harness = new NavigatorScenarioHarness()
+	const cases: MatrixCase[] = []
+	try {
+		for (const [from, event, guard] of entries) {
+			await harness.arrange(from, guard)
+			const observed = await harness.apply(event, guard)
+			cases.push({
+				label: `${from}:${event}:${guard.guard ?? 'any'}:${guard.match ?? 'any'}:${guard.source ?? 'any'}:${guard.indexed ?? 'any'}`,
+				subject: {
+					from,
+					event,
+					guard: guard.guard ?? 'unguarded',
+					match: guard.match ?? 'hit',
+					source: guard.source ?? 'request',
+					indexed: guard.indexed ?? 'indexed',
+				},
+				observed: { ...observed },
+			})
+		}
+		return cases
+	} finally {
+		await harness.destroy()
+	}
 }

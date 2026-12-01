@@ -59,7 +59,7 @@ await new GuideCommand({
 	const manifest = parseJSON(requireValue(files['package.json'], 'Missing inventory: package.json'))
 	if (!isRecord(manifest)) throw new Error('Invalid package manifest: package.json')
 
-	it('manifest lists at least one guide', () => {
+	it('lists at least one guide in the manifest', () => {
 		expect(report.input).toEqual([])
 		expect(rows.length).toBeGreaterThan(0)
 		expect(rows.map((row) => row.entry.spec)).toContain(GUIDE_SPEC)
@@ -78,8 +78,9 @@ await new GuideCommand({
 		expect(report.pitch).toEqual([])
 	})
 
-	for (const { entry, guide, source } of rows) {
-		describe(`${entry.concept}`, () => {
+	describe.for(rows.map((row) => [row.entry.concept, row] as const))(
+		'%s',
+		([, { entry, guide, source }]) => {
 			it('uses only listed fence languages', () => {
 				expect(report.fences.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
@@ -149,8 +150,8 @@ await new GuideCommand({
 			it('links only to test files that exist', () => {
 				expect(report.tests.filter((finding) => finding.spec === entry.spec)).toEqual([])
 			})
-		})
-	}
+		},
+	)
 
 	// ── Flagship fence transcriptions ────────────────────────────────────────────
 	//

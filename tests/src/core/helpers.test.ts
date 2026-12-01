@@ -170,7 +170,7 @@ describe('compilePath — trailing slash + root exemptions', () => {
 		expect(compiled.regex.test('/users/7/')).toBe(true)
 	})
 
-	it('does not prefix-match — a deeper path is a distinct segment', () => {
+	it('rejects a prefix-only match when a deeper path is a distinct segment', () => {
 		const compiled = compilePath('/api')
 		expect(compiled.regex.test('/api/users')).toBe(false)
 	})
@@ -203,7 +203,7 @@ describe('compilePath — case sensitivity', () => {
 })
 
 describe('decodeParam', () => {
-	it('URL-decodes a percent-encoded value', () => {
+	it('decodes a percent-encoded value as URL text', () => {
 		expect(decodeParam('a%2Fb')).toBe('a/b')
 		expect(decodeParam('100%25')).toBe('100%')
 	})

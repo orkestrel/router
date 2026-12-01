@@ -54,45 +54,44 @@ import {
 // `node:http` control and to the adapter, and reads each expectation from the control, the
 // raw client's own framing parse, or the fixture's knowledge of whether it disconnected.
 
-for (const [title, rows] of [
+describe.for([
 	['row S1: the target form decides the URL', TARGET_CASES],
 	[
 		'row 2: a malformed or repeated Host is refused, and the origin option replaces Host in the URL',
 		HOST_CASES,
 	],
-] as const) {
-	describe(`${title}`, () => {
-		for (const row of rows) {
-			it(`${row.name}`, async () => {
-				const control = await startServer(answerTarget)
-				const adapter = await startServer((message, response) =>
-					answerRequest(message, response, row.origin),
-				)
-				try {
-					const bare = await connectClient(control.port)
-					bare.write(row.request)
-					const [controlAnswer] = await bare.wait(1, `the control answers ${row.name}`)
-					bare.destroy()
-					const client = await connectClient(adapter.port)
-					client.write(row.request)
-					const [adapterAnswer] = await client.wait(1, `the adapter answers ${row.name}`)
-					client.destroy()
+] as const)('%s', ([, rows]) => {
+	it.for(rows.map((row) => [row.name, row] as const))(
+		'answers the control and adapter expectations for %s',
+		async ([, row]) => {
+			const control = await startServer(answerTarget)
+			const adapter = await startServer((message, response) =>
+				answerRequest(message, response, row.origin),
+			)
+			try {
+				const bare = await connectClient(control.port)
+				bare.write(row.request)
+				const [controlAnswer] = await bare.wait(1, `the control answers ${row.name}`)
+				bare.destroy()
+				const client = await connectClient(adapter.port)
+				client.write(row.request)
+				const [adapterAnswer] = await client.wait(1, `the adapter answers ${row.name}`)
+				client.destroy()
 
-					const expected = buildAnswers(row)
-					expect({ status: controlAnswer?.status, body: controlAnswer?.body }).toEqual(
-						expected.control,
-					)
-					expect({ status: adapterAnswer?.status, body: adapterAnswer?.body }).toEqual(
-						expected.adapter,
-					)
-				} finally {
-					await control.close()
-					await adapter.close()
-				}
-			})
-		}
-	})
-}
+				const expected = buildAnswers(row)
+				expect({ status: controlAnswer?.status, body: controlAnswer?.body }).toEqual(
+					expected.control,
+				)
+				expect({ status: adapterAnswer?.status, body: adapterAnswer?.body }).toEqual(
+					expected.adapter,
+				)
+			} finally {
+				await control.close()
+				await adapter.close()
+			}
+		},
+	)
+})
 
 describe('row S6: an unread body holds no more than the high-water mark', () => {
 	it('reads the bare control bytesRead at both upload sizes, and serves a second request on the connection', async () => {
@@ -333,12 +332,14 @@ describe('row S3: a failing body reads as aborted', () => {
 })
 
 describe('row L: the adapter holds a fixed few listeners per exchange and removes them when it ends', () => {
-	for (const [path, count] of [
+	it.for([
 		['/full', UPLOAD_COUNT],
 		['/full', UPLOAD_COUNT * 4],
 		['/cancel', UPLOAD_COUNT],
-	] as const) {
-		it(`counts at most the bound at every step of a ${path} upload of ${count} chunks, and none after the response closed`, async () => {
+	] as const)(
+		'counts at most the bound at every step of a %s upload of %i chunks, and none after the response closed',
+		{ timeout: 10000 },
+		async ([path, count]) => {
 			const steps = createRecorder<[step: ListenerStep]>()
 			const server = await startServer((message, response) => {
 				void traceUpload(message, response, steps)
@@ -382,8 +383,8 @@ describe('row L: the adapter holds a fixed few listeners per exchange and remove
 				client.destroy()
 				await server.close()
 			}
-		}, 10000)
-	}
+		},
+	)
 
 	it('prints no MaxListenersExceededWarning over many keep-alive requests beside a server that adds two close listeners', async () => {
 		const warnings = createRecorder<[warning: Error]>()
@@ -650,7 +651,7 @@ describe('row 7: the request signal aborts on a peer disconnect or on the option
 		}
 	})
 
-	it('does not abort after a body read to its end and a finished response', async () => {
+	it('skips abort after a body read to its end and a finished response', async () => {
 		const requests = createRecorder<[Request, string]>()
 		const closed = Promise.withResolvers<void>()
 		const server = await startServer(async (message, response) => {
@@ -700,25 +701,23 @@ describe('row 8: the three-call composition replaces the listener', () => {
 		expect(Object.keys(face)).not.toContain('handleListenerRequest')
 	})
 
-	for (const row of DISPATCH_CASES) {
-		it(`${row.name}`, async () => {
-			const dispatcher = createExchangeDispatcher()
-			const server = await startServer((message, target) => {
-				void handleExchange(dispatcher, { requestId: message.url ?? '' }, message, target)
-			})
-			try {
-				const response = await fetch(`${server.url}${row.path}`, { method: row.method })
-
-				expect(response.status).toBe(row.status)
-				expect(response.headers.get('allow')?.includes('GET') ?? false).toBe(row.allow)
-				expect(response.headers.get('x-custom') ?? undefined).toBe(row.custom)
-				expect(await response.text()).toBe(row.body)
-			} finally {
-				await server.close()
-				dispatcher.destroy()
-			}
+	it.for(DISPATCH_CASES.map((row) => [row.name, row] as const))('answers %s', async ([, row]) => {
+		const dispatcher = createExchangeDispatcher()
+		const server = await startServer((message, target) => {
+			void handleExchange(dispatcher, { requestId: message.url ?? '' }, message, target)
 		})
-	}
+		try {
+			const response = await fetch(`${server.url}${row.path}`, { method: row.method })
+
+			expect(response.status).toBe(row.status)
+			expect(response.headers.get('allow')?.includes('GET') ?? false).toBe(row.allow)
+			expect(response.headers.get('x-custom') ?? undefined).toBe(row.custom)
+			expect(await response.text()).toBe(row.body)
+		} finally {
+			await server.close()
+			dispatcher.destroy()
+		}
+	})
 
 	it('serves the guide fence (Composing a server)', async () => {
 		const dispatcher = createDispatcher<{ readonly requestId: string }>()

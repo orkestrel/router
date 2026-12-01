@@ -48,7 +48,7 @@ describe('Router — registration', () => {
 		expect(router.match('/seed')?.meta.page).toBe('seed')
 	})
 
-	it('clear() drops every entry, leaving the router reusable', () => {
+	it('drops every entry from clear(), leaving the router reusable', () => {
 		const router = new Router<PageMeta>()
 		router.add({ path: '/a', meta: { page: 'a' } })
 		router.clear()
@@ -190,7 +190,7 @@ describe('Router — the `answers` override seam (method-dimensioned / Dispatche
 		expect(router.match('/users/me', matchMethod('POST'))?.meta.tag).toBe('update-self')
 	})
 
-	it('without `answers`, every entry answers (the always-answers case)', () => {
+	it('accepts every entry when `answers` is omitted (the always-answers case)', () => {
 		const router = new Router<MethodMeta>()
 		router.add({ path: '/users', meta: { method: 'GET', tag: 'read' } })
 		router.add({ path: '/users', meta: { method: 'POST', tag: 'create' } })
@@ -214,7 +214,7 @@ describe('Router — entries() accessor', () => {
 		expect(list).not.toBe(router.entries())
 	})
 
-	it('entries(pathname) returns only path-matching entries (regardless of meta)', () => {
+	it('returns only path-matching entries from entries(pathname) regardless of meta', () => {
 		const router = new Router<MethodMeta>()
 		router.add({ path: '/users', meta: { method: 'GET', tag: 'read' } })
 		router.add({ path: '/users', meta: { method: 'POST', tag: 'create' } })
@@ -223,7 +223,7 @@ describe('Router — entries() accessor', () => {
 		expect(matched.map((entry) => entry.meta.method).sort()).toEqual(['GET', 'POST'])
 	})
 
-	it('entries(pathname) is empty when the path matches nothing', () => {
+	it('returns an empty list from entries(pathname) when the path matches nothing', () => {
 		const router = new Router<PageMeta>()
 		router.add({ path: '/users', meta: { page: 'list' } })
 		expect(router.entries('/nope')).toEqual([])
@@ -240,7 +240,7 @@ describe('Router — dedup through `key` (replace-in-place, last write wins)', (
 		expect(router.entries().map((entry) => entry.path)).toEqual(['/users', '/posts'])
 	})
 
-	it('the new meta wins and the old meta never matches again', () => {
+	it('prefers the new meta and stops matching the old meta', () => {
 		const router = new Router<PageMeta>({ key: (entry) => entry.path })
 		router.add({ path: '/users', meta: { page: 'first' } })
 		router.add({ path: '/users', meta: { page: 'second' } })
@@ -368,7 +368,7 @@ describe('Router — adversarial hostile pathnames', () => {
 		expect(router.match('/files/%')?.params).toEqual({ name: '%' })
 	})
 
-	it('does not match a pathname with an empty interior segment ("//")', () => {
+	it('rejects a pathname with an empty interior segment ("//")', () => {
 		const router = new Router<PageMeta>()
 		router.add({ path: '/users/:id', meta: { page: 'user' } })
 		expect(router.match('/users//')).toBeUndefined()

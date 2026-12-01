@@ -1,5 +1,5 @@
 import type { DispatchResult, Method, RouteHandler } from '../src/core/types.js'
-import type { RecorderInterface } from '@orkestrel/test'
+import type { MatrixSubject, RecorderInterface } from '@orkestrel/test'
 import { attempt, seededRandom } from '@orkestrel/contract'
 import { afterEach, expectTypeOf, vi } from 'vitest'
 
@@ -149,7 +149,7 @@ export interface ReferenceMatch {
 }
 
 /** Describes the answer one dispatch gives: status, `Allow` header, body, and body cancels. */
-export interface MatrixOutcome {
+export interface ReferenceOutcome {
 	readonly status: number
 	readonly allow: string | undefined
 	readonly body: unknown
@@ -767,7 +767,7 @@ export function dispatchReference(
 	method: string,
 	pathname: string,
 	sensitive: boolean,
-): MatrixOutcome {
+): ReferenceOutcome {
 	const known = REFERENCE_METHODS.find((entry) => entry === method)
 	const own = routes.filter((route) => route.method === known)
 	const hit = known === undefined ? undefined : selectReference(own, pathname, sensitive)
@@ -959,7 +959,7 @@ export function createMatrixHandler(cancels: RecorderInterface<readonly unknown[
 export async function readMatrixOutcome(
 	response: Response,
 	cancels: number,
-): Promise<MatrixOutcome> {
+): Promise<ReferenceOutcome> {
 	const allow = response.headers.get('allow') ?? undefined
 	const json = response.headers.get('content-type') === 'application/json'
 	const text = response.body === null ? undefined : await response.text()
@@ -1046,4 +1046,76 @@ export function measureMatchCost(
 		return (performance.now() - start) / 5
 	})
 	return samples.toSorted((a, b) => a - b)[3] ?? Number.NaN
+}
+
+// ── Navigator matrix verification catalogs ────────────────────────────────────
+//
+// Hot-path runtime state representation in `src/browser/Navigator.ts` stays untouched; these
+// frozen catalogs back `tests/fixtures/matrices/navigator.md` in `tests/tree.test.ts` and
+// `tests/src/browser/integration.test.ts`.
+
+/** Lists every lifecycle state of the browser `Navigator` state machine. */
+export const NAVIGATOR_STATES = Object.freeze([
+	'idle',
+	'idle-guarding',
+	'listening',
+	'guarding',
+	'restoring',
+	'destroyed',
+] as const)
+
+/** Names one lifecycle state of the browser `Navigator`. */
+export type NavigatorLifecycleState = (typeof NAVIGATOR_STATES)[number]
+
+/** Lists every event accepted by the browser `Navigator` state machine. */
+export const NAVIGATOR_EVENTS = Object.freeze([
+	'start',
+	'stop',
+	'navigate',
+	'arrival',
+	'verdict-allow',
+	'verdict-veto',
+	'guard-throw',
+	'destroy',
+] as const)
+
+/** Names one event accepted by the browser `Navigator`. */
+export type NavigatorLifecycleEvent = (typeof NAVIGATOR_EVENTS)[number]
+
+/** Lists the guard configurations modeled by `navigator.md`. */
+export const NAVIGATOR_GUARDS = Object.freeze(['unguarded', 'async'] as const)
+
+/** Lists the route-lookup outcomes modeled by `navigator.md`. */
+export const NAVIGATOR_MATCHES = Object.freeze(['hit', 'miss'] as const)
+
+/** Lists the navigation initiation sources modeled by `navigator.md`. */
+export const NAVIGATOR_SOURCES = Object.freeze(['request', 'browser'] as const)
+
+/** Lists whether a browser history entry carries a navigator index. */
+export const NAVIGATOR_INDEXED = Object.freeze(['indexed', 'unindexed'] as const)
+
+/** Lists the spoken-rationale grounding pairs checked against `navigator.md`. */
+export const NAVIGATOR_SPOKEN: ReadonlyArray<
+	readonly [pattern: RegExp, fields: readonly string[]]
+> = Object.freeze([
+	[/\bdestroyed\b/iu, ['from']],
+	[/\brestore\b/iu, ['from', 'indexed']],
+	[/\bindexed\b/iu, ['indexed']],
+	[/\bguard\b/iu, ['from', 'event', 'guard']],
+	[/\bmiss\b/iu, ['match']],
+])
+
+/**
+ * Builds the guard combinations checked across every `(state × event)` cell of `navigator.md`.
+ *
+ * @returns Exhaustive `(guard × match × source × indexed)` assignments
+ */
+export function buildNavigatorTransitionGuards(): readonly MatrixSubject[] {
+	return NAVIGATOR_GUARDS.flatMap((guard) =>
+		NAVIGATOR_MATCHES.flatMap((match) =>
+			NAVIGATOR_SOURCES.flatMap((source) =>
+				NAVIGATOR_INDEXED.map((indexed) => ({ guard, match, source, indexed })),
+			),
+		),
+	)
 }
