@@ -3,7 +3,6 @@ import type { Socket } from 'node:net'
 import type {
 	Matrix,
 	MatrixCase,
-	MatrixRow,
 	MatrixValue,
 	RecorderInterface,
 	StateScenario,
@@ -1943,109 +1942,6 @@ export async function buildRouterMatrixCases(): Promise<readonly MatrixCase[]> {
 // ── Matrix planted-fault helpers (track for @orkestrel/test@0.0.47 replacement) ─
 
 /**
- * Returns a copy of `matrix` with the named row removed, so missing-cell and uncovered-case
- * negative controls can verify scanner detection.
- *
- * @param matrix - The parsed matrix to mutate in memory
- * @param rowId - The row identifier to drop
- * @returns The mutated matrix copy
- */
-export function dropMatrixRow(matrix: Matrix, rowId: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.filter((row) => row.id !== rowId),
-	}
-}
-
-/**
- * Returns a copy of `matrix` with a duplicate conflicting row appended for `rowId`, setting
- * `outcomeKey` to `value` so conflict detection fires with a concrete witness.
- *
- * @param matrix - The parsed matrix to mutate in memory
- * @param rowId - The existing row identifier to clone and conflict
- * @param outcomeKey - The outcome column name to alter
- * @param value - The conflicting scalar outcome value
- * @returns The mutated matrix copy
- */
-export function conflictMatrixOutcome(
-	matrix: Matrix,
-	rowId: string,
-	outcomeKey: string,
-	value: MatrixValue,
-): Matrix {
-	const target = requireValue(
-		matrix.rows.find((row) => row.id === rowId),
-		`matrix row ${rowId}`,
-	)
-	const clone: MatrixRow = {
-		...target,
-		id: `${matrix.scope}-9999`,
-		outcomes: target.outcomes.map((outcome) =>
-			outcome.key === outcomeKey ? { ...outcome, value } : outcome,
-		),
-	}
-	return {
-		...matrix,
-		rows: [...matrix.rows, clone],
-	}
-}
-
-/**
- * Returns a copy of `matrix` whose rows starting from `state` always transition back to
- * `state`, creating a reachable non-terminal sink for deadlock detection.
- *
- * @param matrix - The parsed matrix to mutate in memory
- * @param state - The state to trap into a self-loop sink
- * @returns The mutated matrix copy
- */
-export function createMatrixDeadlock(matrix: Matrix, state: MatrixValue): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) => {
-			const checksState = row.checks.some(
-				(check) =>
-					check.field === 'from' &&
-					(Array.isArray(check.value) ? check.value.includes(state) : check.value === state),
-			)
-			if (!checksState) return row
-			return {
-				...row,
-				outcomes: row.outcomes.map((outcome) =>
-					outcome.key === 'to' ? { ...outcome, value: state } : outcome,
-				),
-			}
-		}),
-	}
-}
-
-/**
- * Returns a copy of `matrix` whose transitions targeting `hiddenState` are redirected to
- * `fallbackState`, making `hiddenState` unreachable from `initial`.
- *
- * @param matrix - The parsed matrix to mutate in memory
- * @param hiddenState - The state to isolate from incoming transitions
- * @param fallbackState - The state that replaces `hiddenState` as target
- * @returns The mutated matrix copy
- */
-export function createMatrixUnreachable(
-	matrix: Matrix,
-	hiddenState: MatrixValue,
-	fallbackState: MatrixValue,
-): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) => ({
-			...row,
-			outcomes: row.outcomes.map((outcome) =>
-				outcome.key === 'to' && outcome.value === hiddenState
-					? { ...outcome, value: fallbackState }
-					: outcome,
-			),
-		})),
-	}
-}
-
-/**
  * Returns a copy of `matrix` with `omittedValue` stripped from every condition check on
  * `column`, so `scanMatrixUnlisted` detects the omitted catalog entry.
  *
@@ -2073,21 +1969,5 @@ export function omitMatrixCatalogValue(
 			})
 			return updated.length === row.checks.length ? [{ ...row, checks: updated }] : []
 		}),
-	}
-}
-
-/**
- * Returns a copy of `matrix` whose `rowId` carries `why` prose referencing an unchecked
- * concept, so `scanMatrixSpoken` detects the ungrounded rationale.
- *
- * @param matrix - The parsed matrix to mutate in memory
- * @param rowId - The row identifier to alter
- * @param why - The ungrounded rationale text
- * @returns The mutated matrix copy
- */
-export function ungroundMatrixSpoken(matrix: Matrix, rowId: string, why: string): Matrix {
-	return {
-		...matrix,
-		rows: matrix.rows.map((row) => (row.id === rowId ? { ...row, why } : row)),
 	}
 }

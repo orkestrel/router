@@ -29,19 +29,15 @@ import {
 	cancelUpload,
 	captureBody,
 	collectResponse,
-	conflictMatrixOutcome,
 	connectClient,
 	countConstructions,
 	countListeners,
 	countResponseListeners,
 	createExchangeDispatcher,
 	createFailingBody,
-	createMatrixDeadlock,
-	createMatrixUnreachable,
 	createMessage,
 	decodeChunks,
 	destroyResponse,
-	dropMatrixRow,
 	frameBody,
 	handleDrain,
 	handleExchange,
@@ -63,7 +59,6 @@ import {
 	startServer,
 	subtractListeners,
 	traceUpload,
-	ungroundMatrixSpoken,
 } from './setupServer.js'
 
 describe('WORKSPACE_ROOT', () => {
@@ -653,18 +648,9 @@ describe('router matrix harness and planted-fault mutation helpers', () => {
 		}
 	})
 
-	it('mutates copied matrices deterministically for planted-fault controls', () => {
+	it('strips a catalog value from copied matrices deterministically for planted-fault controls', () => {
 		const matrix = readMatrix(MATRICES_DIRECTORY, 'router')
-		expect(dropMatrixRow(matrix, 'router-1').rows).toHaveLength(matrix.rows.length - 1)
-		const conflicted = conflictMatrixOutcome(matrix, 'router-1', 'to', 'empty')
-		expect(conflicted.rows).toHaveLength(matrix.rows.length + 1)
-		const deadlocked = createMatrixDeadlock(matrix, 'cleared')
-		expect(deadlocked.rows).toHaveLength(matrix.rows.length)
-		const unreachable = createMatrixUnreachable(matrix, 'cleared', 'empty')
-		expect(unreachable.rows).toHaveLength(matrix.rows.length)
 		const omitted = omitMatrixCatalogValue(matrix, 'method', 'PURGE')
 		expect(omitted.rows.length).toBeLessThanOrEqual(matrix.rows.length)
-		const ungrounded = ungroundMatrixSpoken(matrix, 'router-1', 'Unchecked prose.')
-		expect(ungrounded.rows.find((row) => row.id === 'router-1')?.why).toBe('Unchecked prose.')
 	})
 })

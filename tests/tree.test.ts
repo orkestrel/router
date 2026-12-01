@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+	appendMatrixConflict,
 	collectMatrixOwed,
+	dropMatrixRow,
 	executeScenarios,
 	filterMatrixDistinct,
 	renderMatrixFindings,
+	replaceMatrixOutcome,
+	replaceMatrixWhy,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixConflicts,
@@ -38,12 +42,7 @@ import {
 	buildRouterMatrixCases,
 	buildRouterMatrixScenarios,
 	buildRouterTransitionGuards,
-	conflictMatrixOutcome,
-	createMatrixDeadlock,
-	createMatrixUnreachable,
-	dropMatrixRow,
 	omitMatrixCatalogValue,
-	ungroundMatrixSpoken,
 } from './setupServer.js'
 
 const routerMatrix = readMatrix(MATRICES_DIRECTORY, 'router')
@@ -148,23 +147,22 @@ describe('router decision and transition matrix', () => {
 			).length,
 		).toBeGreaterThan(0)
 
-		const conflicted = conflictMatrixOutcome(routerMatrix, 'router-1', 'to', 'empty')
+		const conflicted = appendMatrixConflict(routerMatrix, 'router-1', 'to', 'empty', 'router-9999')
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
-		const deadlocked = createMatrixDeadlock(routerMatrix, 'cleared')
+		const deadlocked = ['router-1', 'router-2', 'router-8'].reduce(
+			(acc, id) => replaceMatrixOutcome(acc, id, 'to', 'cleared'),
+			routerMatrix,
+		)
 		expect(scanMatrixTransitions(deadlocked, transitionOptions).length).toBeGreaterThan(0)
 
-		const unreachable = createMatrixUnreachable(routerMatrix, 'cleared', 'empty')
+		const unreachable = replaceMatrixOutcome(routerMatrix, 'router-7', 'to', 'empty')
 		expect(scanMatrixTransitions(unreachable, transitionOptions).length).toBeGreaterThan(0)
 
 		const omitted = omitMatrixCatalogValue(routerMatrix, 'method', 'PURGE')
 		expect(scanMatrixUnlisted(omitted, 'method', ROUTER_METHODS).length).toBeGreaterThan(0)
 
-		const ungrounded = ungroundMatrixSpoken(
-			routerMatrix,
-			'router-1',
-			'Handler throws when aborted.',
-		)
+		const ungrounded = replaceMatrixWhy(routerMatrix, 'router-1', 'Handler throws when aborted.')
 		expect(scanMatrixSpoken(ungrounded, ROUTER_SPOKEN).length).toBeGreaterThan(0)
 	})
 })
@@ -213,23 +211,32 @@ describe('navigator lifecycle matrix', () => {
 		const missingRow = dropMatrixRow(navigatorMatrix, 'navigator-1')
 		expect(scanMatrixTransitions(missingRow, transitionOptions).length).toBeGreaterThan(0)
 
-		const conflicted = conflictMatrixOutcome(navigatorMatrix, 'navigator-1', 'to', 'idle')
+		const conflicted = appendMatrixConflict(
+			navigatorMatrix,
+			'navigator-1',
+			'to',
+			'idle',
+			'navigator-9999',
+		)
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
-		const deadlocked = createMatrixDeadlock(navigatorMatrix, 'restoring')
+		const deadlocked = [
+			'navigator-9',
+			'navigator-10',
+			'navigator-15',
+			'navigator-16',
+			'navigator-17',
+			'navigator-23',
+		].reduce((acc, id) => replaceMatrixOutcome(acc, id, 'to', 'restoring'), navigatorMatrix)
 		expect(scanMatrixTransitions(deadlocked, transitionOptions).length).toBeGreaterThan(0)
 
-		const unreachable = createMatrixUnreachable(navigatorMatrix, 'restoring', 'listening')
+		const unreachable = replaceMatrixOutcome(navigatorMatrix, 'navigator-32', 'to', 'listening')
 		expect(scanMatrixTransitions(unreachable, transitionOptions).length).toBeGreaterThan(0)
 
 		const omitted = omitMatrixCatalogValue(navigatorMatrix, 'source', 'browser')
 		expect(scanMatrixUnlisted(omitted, 'source', NAVIGATOR_SOURCES).length).toBeGreaterThan(0)
 
-		const ungrounded = ungroundMatrixSpoken(
-			navigatorMatrix,
-			'navigator-1',
-			'Indexed restore on miss.',
-		)
+		const ungrounded = replaceMatrixWhy(navigatorMatrix, 'navigator-1', 'Indexed restore on miss.')
 		expect(scanMatrixSpoken(ungrounded, NAVIGATOR_SPOKEN).length).toBeGreaterThan(0)
 	})
 })
