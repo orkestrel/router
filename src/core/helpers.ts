@@ -1,5 +1,12 @@
 import type { CompiledPath, Method, RouteEntry, RouteInput, SegmentRank } from './types.js'
-import { ContractError, escapeRegExp, isArray, preview } from '@orkestrel/contract'
+import {
+	ContractError,
+	attempt,
+	escapeRegExp,
+	isArray,
+	isString,
+	preview,
+} from '@orkestrel/contract'
 import {
 	PATH_ENCODE_PATTERN,
 	PATH_ESCAPE_PATTERN,
@@ -86,11 +93,12 @@ export function computeDispatchKey(entry: RouteEntry<{ readonly method: Method }
  * text with the same function, so `/café` matches `/café` and `/caf%C3%A9`. Request
  * text is encoded and never decoded, so `/us%65rs` does not match `/users`.
  *
- * Registration refuses five shapes with a `ContractError`: a pattern holding `\`,
- * tab, line feed, or carriage return anywhere (`pattern`, with a `limit` naming each
- * as `U+XXXX`, its index, and the escape to write instead), a wildcard segment
- * anywhere but last (`placement`), a final `*name` followed by more text
- * (`pattern`), a param or wildcard named for an `Object.prototype` property
+ * Registration refuses six shapes with a `ContractError`: a pattern that does not
+ * start with `/` (`pattern`), a pattern holding `\`, tab, line feed, or carriage
+ * return anywhere (`pattern`, with a `limit` naming each as `U+XXXX`, its index,
+ * and the escape to write instead), a wildcard segment anywhere but last
+ * (`placement`), a final `*name` followed by more text (`pattern`), a param or
+ * wildcard named for an `Object.prototype` property
  * ({@link import('./constants.js').PROTOTYPE_KEYS}, `literal`), and a name used
  * twice (`structure`).
  *
@@ -98,9 +106,8 @@ export function computeDispatchKey(entry: RouteEntry<{ readonly method: Method }
  * single trailing slash on the request path is OPTIONAL, so `/users` matches
  * both `/users` and `/users/`, and `/users/:id` matches both `/users/me` and
  * `/users/me/`. This is NOT prefix matching — a deeper path is still a
- * distinct segment, so `/api` does not match `/api/users`. The ROOT `/` (and
- * the empty pattern `''`) are EXEMPT — they are not stripped, so `/` stays
- * `^/$` and `''` stays `^$`.
+ * distinct segment, so `/api` does not match `/api/users`. The ROOT `/` is EXEMPT
+ * — it is not stripped, so `/` stays `^/$`.
  *
  * `sensitive` (default `true`) controls case folding: `false` adds the `i`
  * regex flag over canonical text, which is ASCII, so it folds the letters A to Z
@@ -108,14 +115,14 @@ export function computeDispatchKey(entry: RouteEntry<{ readonly method: Method }
  * matches `/users`, while `/CAFÉ` misses `/café`. The pattern's own casing is
  * never altered — only the matching behavior.
  *
- * @param path - The route path pattern (for example `/users/:id`, `/files/*rest`)
+ * @param path - The `/`-prefixed route path pattern (for example `/users/:id`, `/files/*rest`)
  * @param sensitive - If `true`, matching is case-sensitive; if `false`, ASCII
  *   letters fold during matching. Default: `true`
  * @returns The {@link CompiledPath} — its `regex`, ordered `params`, and `specificity`
  * @throws {@link import('@orkestrel/contract').ContractError} Thrown when the
- *   pattern holds `\`, tab, line feed, or carriage return, when a `*name`
- *   wildcard segment is not the FINAL segment or carries a suffix, or when a
- *   param name is a prototype key or repeats
+ *   pattern does not start with `/`, holds `\`, tab, line feed, or carriage
+ *   return, when a `*name` wildcard segment is not the FINAL segment or carries
+ *   a suffix, or when a param name is a prototype key or repeats
  *
  * @example
  * ```ts
@@ -130,6 +137,15 @@ export function computeDispatchKey(entry: RouteEntry<{ readonly method: Method }
  * ```
  */
 export function compilePath(path: string, sensitive = true): CompiledPath {
+	if (!path.startsWith('/'))
+		throw new ContractError('a route path must start with "/"', {
+			code: 'pattern',
+			context: {
+				path: ['path'],
+				limit: 'a "/"-prefixed path pattern',
+				received: preview(path),
+			},
+		})
 	const refused = [...path].flatMap((char, index) => {
 		const hex = char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')
 		return PATH_REFUSED_SET.has(char) ? [`U+00${hex} at ${index} (write %${hex})`] : []
@@ -147,7 +163,7 @@ export function compilePath(path: string, sensitive = true): CompiledPath {
 			},
 		)
 	// Encode, then fold ONE trailing slash off the pattern so `/users/` compiles like `/users`
-	// — except the root `/` (and the empty pattern), which must keep matching `/` / `''`.
+	// — except the root `/`, which must keep matching `/`.
 	const normalized = canonicalizePath(path)
 	const segments = normalized.split('/')
 	const compiledSegments = segments.map((segment, index) => {
@@ -205,15 +221,57 @@ export function compilePath(path: string, sensitive = true): CompiledPath {
 			},
 		})
 	// Allow ONE optional trailing slash before the `$` anchor (Express `strict: false`),
-	// EXCEPT for the root `/` and the empty pattern — those anchor exactly so they keep
-	// matching only `/` / `''` (a bare `/?` there would let `''` match `/` and vice versa).
-	const suffix = normalized === '/' || normalized === '' ? '' : '/?'
+	// EXCEPT for the root `/` — it anchors exactly so it keeps matching only `/`
+	// (a bare `/?` there would match `''`).
+	const suffix = normalized === '/' ? '' : '/?'
 	const flags = sensitive ? '' : 'i'
 	return {
 		regex: new RegExp(`^${pattern}${suffix}$`, flags),
 		params,
 		specificity: computeSpecificity(normalized),
 	}
+}
+
+/**
+ * Checks whether a string is a valid `/`-prefixed route path pattern — total,
+ * never throws.
+ *
+ * @remarks
+ * Requires `value` to be a string starting with `/`, with no whitespace or
+ * control characters, no `\`, `?`, or `#`, no consecutive `//` slashes, valid
+ * `:name` / `*name` segment heads (never empty `:`, numeric `:123`, or bare
+ * `/*` / `/**`), and a successful {@link compilePath} pass (refusing non-final
+ * or suffixed wildcards, `Object.prototype` param names, and duplicate param
+ * names).
+ *
+ * @param value - The string candidate to test as a route pattern
+ * @returns `true` if `value` is a valid route path pattern; `false` otherwise
+ *
+ * @example
+ * ```ts
+ * matchesRoutePattern('/users/:id') // true
+ * matchesRoutePattern('/files/*rest') // true
+ * matchesRoutePattern('hello world') // false
+ * matchesRoutePattern('/hello world') // false
+ * matchesRoutePattern('/**') // false
+ * ```
+ */
+export function matchesRoutePattern(value: string): boolean {
+	if (!isString(value) || !value.startsWith('/')) return false
+	if (/\s/u.test(value) || [...value].some((char) => char < ' ' || char === '\u007F')) return false
+	if (value.includes('\\') || value.includes('?') || value.includes('#') || value.includes('//'))
+		return false
+	if (value === '/') return true
+	const segments = (value.endsWith('/') ? value.slice(0, -1) : value).split('/').slice(1)
+	if (
+		segments.some(
+			(segment) =>
+				(segment.startsWith(':') && !/^:[A-Za-z_]\w*/.test(segment)) ||
+				(segment.startsWith('*') && !/^\*[A-Za-z_]\w*$/.test(segment)),
+		)
+	)
+		return false
+	return attempt(() => compilePath(value)).success
 }
 
 /**

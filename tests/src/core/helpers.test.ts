@@ -13,6 +13,7 @@ import {
 	encodePath,
 	joinPaths,
 	matchPath,
+	matchesRoutePattern,
 	computeSpecificity,
 } from '../../../src/core/helpers.js'
 
@@ -181,10 +182,62 @@ describe('compilePath — trailing slash + root exemptions', () => {
 		expect(compiled.regex.test('')).toBe(false)
 	})
 
-	it('anchors the empty pattern exactly', () => {
-		const compiled = compilePath('')
-		expect(compiled.regex.test('')).toBe(true)
-		expect(compiled.regex.test('/')).toBe(false)
+	it('throws a ContractError coded `pattern` when the pattern lacks a leading `/`', () => {
+		expect(() => compilePath('')).toThrow(ContractError)
+		expect(() => compilePath('')).toThrow(expect.objectContaining({ code: 'pattern' }))
+		expect(() => compilePath('users')).toThrow(expect.objectContaining({ code: 'pattern' }))
+		expect(() => compilePath('hello world')).toThrow(expect.objectContaining({ code: 'pattern' }))
+	})
+})
+
+describe('matchesRoutePattern', () => {
+	it('accepts valid `/`-prefixed route patterns', () => {
+		expect(matchesRoutePattern('/')).toBe(true)
+		expect(matchesRoutePattern('/users')).toBe(true)
+		expect(matchesRoutePattern('/users/')).toBe(true)
+		expect(matchesRoutePattern('/users/:id')).toBe(true)
+		expect(matchesRoutePattern('/files/:name.json')).toBe(true)
+		expect(matchesRoutePattern('/files/*rest')).toBe(true)
+		expect(matchesRoutePattern('/a:b')).toBe(true)
+		expect(matchesRoutePattern('/café')).toBe(true)
+		expect(matchesRoutePattern('/caf%C3%A9')).toBe(true)
+	})
+
+	it('rejects empty strings, missing leading `/`, and non-string runtime values', () => {
+		expect(matchesRoutePattern('')).toBe(false)
+		expect(matchesRoutePattern('users')).toBe(false)
+		expect(matchesRoutePattern('hello world')).toBe(false)
+		const nonString: string = JSON.parse('7')
+		expect(matchesRoutePattern(nonString)).toBe(false)
+	})
+
+	it('rejects whitespace, control chars, backslashes, query, fragment, and consecutive slashes', () => {
+		expect(matchesRoutePattern('/hello world')).toBe(false)
+		expect(matchesRoutePattern('/a\tb')).toBe(false)
+		expect(matchesRoutePattern('/a\nb')).toBe(false)
+		expect(matchesRoutePattern('/a\rb')).toBe(false)
+		expect(matchesRoutePattern('/a\u0000b')).toBe(false)
+		expect(matchesRoutePattern('/a\u007Fb')).toBe(false)
+		expect(matchesRoutePattern('/a\\b')).toBe(false)
+		expect(matchesRoutePattern('/users?page=1')).toBe(false)
+		expect(matchesRoutePattern('/users#top')).toBe(false)
+		expect(matchesRoutePattern('//')).toBe(false)
+		expect(matchesRoutePattern('/users//posts')).toBe(false)
+		expect(matchesRoutePattern('/users//')).toBe(false)
+	})
+
+	it('rejects malformed params, malformed wildcards, non-final/suffixed wildcards, prototype keys, and duplicate params', () => {
+		expect(matchesRoutePattern('/:')).toBe(false)
+		expect(matchesRoutePattern('/:123')).toBe(false)
+		expect(matchesRoutePattern('/:/a')).toBe(false)
+		expect(matchesRoutePattern('/*')).toBe(false)
+		expect(matchesRoutePattern('/**')).toBe(false)
+		expect(matchesRoutePattern('/*123')).toBe(false)
+		expect(matchesRoutePattern('/files/*rest/more')).toBe(false)
+		expect(matchesRoutePattern('/files/*rest.json')).toBe(false)
+		expect(matchesRoutePattern('/x/:__proto__')).toBe(false)
+		expect(matchesRoutePattern('/files/*constructor')).toBe(false)
+		expect(matchesRoutePattern('/a/:id/b/:id')).toBe(false)
 	})
 })
 
