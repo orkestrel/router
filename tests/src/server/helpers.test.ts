@@ -445,7 +445,7 @@ describe('buildRequest', () => {
 			response.end('ok')
 		})
 		try {
-			await (await fetch(server.url)).text()
+			await (await fetch(server.url, { method: 'POST', body: 'payload' })).text()
 			expect(await reading.promise).toEqual([true, true, 0])
 		} finally {
 			await server.close()

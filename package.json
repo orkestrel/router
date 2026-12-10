@@ -101,7 +101,7 @@
 		"@microsoft/api-extractor": "^7.60.2",
 		"@orkestrel/guide": "^0.0.37",
 		"@orkestrel/probe": "^0.0.35",
-		"@orkestrel/scaffold": "^0.0.158",
+		"@orkestrel/scaffold": "^0.0.162",
 		"@orkestrel/test": "^0.0.56",
 		"@types/node": "^26.6.11",
 		"@vitest/browser-playwright": "^5.1.2",
