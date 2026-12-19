@@ -1,3 +1,4 @@
+import * as tla from 'tla'
 import { describe, expect, it } from 'vitest'
 import {
 	appendMatrixConflict,
@@ -8,6 +9,7 @@ import {
 	renderMatrixFindings,
 	replaceMatrixOutcome,
 	replaceMatrixWhy,
+	renderTLAFindings,
 	scanMatrix,
 	scanMatrixCases,
 	scanMatrixConflicts,
@@ -17,7 +19,15 @@ import {
 	scanMatrixTransitions,
 	scanMatrixUnlisted,
 } from '@orkestrel/test'
-import { listMatrices, readMatrices, readMatrix } from '@orkestrel/test/server'
+import {
+	listMatrices,
+	listTLASpecs,
+	readMatrices,
+	readMatrix,
+	readTLASpec,
+	scanTLA,
+	scanTLACitations,
+} from '@orkestrel/test/server'
 import {
 	NAVIGATOR_EVENTS,
 	NAVIGATOR_GUARDS,
@@ -43,6 +53,9 @@ import {
 	buildRouterMatrixScenarios,
 	buildRouterTransitionGuards,
 	omitMatrixCatalogValue,
+	TLA_CASES,
+	TLA_DIRECTORY,
+	WORKSPACE_ROOT,
 } from './setupServer.js'
 
 const routerMatrix = readMatrix(MATRICES_DIRECTORY, 'router')
@@ -239,4 +252,25 @@ describe('navigator lifecycle matrix', () => {
 		const ungrounded = replaceMatrixWhy(navigatorMatrix, 'navigator-1', 'Indexed restore on miss.')
 		expect(scanMatrixSpoken(ungrounded, NAVIGATOR_SPOKEN).length).toBeGreaterThan(0)
 	})
+})
+
+describe('TLA-ts concurrency models', () => {
+	it('lists every tracked TLA-ts specification 1:1 with TLA_CASES', () => {
+		const names = TLA_CASES.map((entry) => entry.name)
+		expect(listTLASpecs(TLA_DIRECTORY)).toStrictEqual(
+			names.toSorted((left, right) => left.localeCompare(right, 'en')),
+		)
+	})
+
+	it.for(TLA_CASES)(
+		'verifies $name TLA-ts model and negative controls',
+		{ timeout: 60_000 },
+		async (entry) => {
+			const source = readTLASpec(TLA_DIRECTORY, entry.name)
+			expect(renderTLAFindings(scanTLACitations(WORKSPACE_ROOT, entry, source))).toBe('')
+			const result = await scanTLA(tla, entry, source)
+			expect(renderTLAFindings(result.findings)).toBe('')
+			expect(result.distinct).toBeGreaterThan(0)
+		},
+	)
 })

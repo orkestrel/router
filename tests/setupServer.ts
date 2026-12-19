@@ -6,6 +6,7 @@ import type {
 	MatrixValue,
 	RecorderInterface,
 	StateScenario,
+	TLACase,
 } from '@orkestrel/test'
 import type { DispatcherInterface } from '@src/core'
 import { EventEmitter, once } from 'node:events'
@@ -1464,6 +1465,9 @@ export async function handleExchange<TState>(
 /** Names the matrix fixture directory under `tests/fixtures/matrices`. */
 export const MATRICES_DIRECTORY = join(WORKSPACE_ROOT, 'tests', 'fixtures', 'matrices')
 
+/** Names the TLA-ts fixture directory under `tests/fixtures/tla`. */
+export const TLA_DIRECTORY = join(WORKSPACE_ROOT, 'tests', 'fixtures', 'tla')
+
 /** Lists every lifecycle state of `Dispatcher` and its `Router`. */
 export const ROUTER_STATES = Object.freeze(['empty', 'populated', 'cleared', 'destroyed'] as const)
 
@@ -1971,3 +1975,75 @@ export function omitMatrixCatalogValue(
 		}),
 	}
 }
+
+/** Declares the bounded TLA-ts concurrency models verified by `tests/tree.test.ts`. */
+export const TLA_CASES: readonly TLACase[] = Object.freeze([
+	{
+		name: 'navigatorGuard',
+		subjects: ['src/browser/Navigator.ts'],
+		deadlock: false,
+		invariants: [
+			'noCommitAfterDestroy',
+			'noSupersededCommit',
+			'noAbortedErrorSurfaced',
+			'pendingEmptyAfterDestroy',
+		],
+		states: 160,
+		controls: [
+			{
+				target: 'noCommitAfterDestroy',
+				from: "if (operation === 'destroy') state.destroyed = true\n\tif (state.pendingA) {\n\t\tstate.pendingA = false\n\t\tstate.abortedA = true\n\t}",
+				to: "if (operation === 'destroy') state.destroyed = true\n\tif (state.pendingA) {\n\t\tstate.pendingA = false\n\t}",
+			},
+			{
+				target: 'noSupersededCommit',
+				from: "\tif (state.abortedB) return\n\tstate.pendingB = false\n\tif (outcome === 'allow') {\n\t\tstate.lastCommit = state.destroyed ? 'destroyed' : state.abortedB ? 'aborted' : 'live'",
+				to: "\tstate.pendingB = false\n\tif (outcome === 'allow') {\n\t\tstate.lastCommit = state.destroyed ? 'destroyed' : state.abortedB ? 'aborted' : 'live'",
+			},
+			{
+				target: 'noAbortedErrorSurfaced',
+				from: "\t\tif (state.abortedB) return\n\t\tstate.pendingB = false\n\t\tstate.lastError = state.abortedB ? 'aborted' : 'live'",
+				to: "\t\tstate.pendingB = false\n\t\tstate.lastError = state.abortedB ? 'aborted' : 'live'",
+			},
+			{
+				target: 'pendingEmptyAfterDestroy',
+				from: "if (operation === 'destroy') state.destroyed = true\n\tif (state.pendingA) {\n\t\tstate.pendingA = false",
+				to: "if (operation === 'destroy') state.destroyed = true\n\tif (state.pendingA) {",
+			},
+		],
+	},
+	{
+		name: 'serverResponseStream',
+		subjects: ['src/server/helpers.ts'],
+		deadlock: false,
+		invariants: [
+			'noListenerLeakAfterSettle',
+			'readerCancelledOnPeerClose',
+			'targetDestroyedOnBodyError',
+			'settledImpliesTerminal',
+		],
+		states: 8,
+		controls: [
+			{
+				target: 'noListenerLeakAfterSettle',
+				from: "\tstate.target = 'finished'\n\tstate.listeners = false",
+				to: "\tstate.target = 'finished'",
+			},
+			{
+				target: 'readerCancelledOnPeerClose',
+				from: "\tif (state.reader === 'open') state.reader = 'cancelled'",
+				to: '',
+			},
+			{
+				target: 'targetDestroyedOnBodyError',
+				from: "\tif (event === 'error') {\n\t\tstate.target = 'destroyed'",
+				to: "\tif (event === 'error') {",
+			},
+			{
+				target: 'settledImpliesTerminal',
+				from: "\tstate.target = 'finished'\n\tstate.listeners = false\n\tstate.phase = 'settled'",
+				to: "\tstate.listeners = false\n\tstate.phase = 'settled'",
+			},
+		],
+	},
+])

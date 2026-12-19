@@ -58,6 +58,8 @@ import {
 	startPausedResponse,
 	startServer,
 	subtractListeners,
+	TLA_CASES,
+	TLA_DIRECTORY,
 	traceUpload,
 } from './setupServer.js'
 
@@ -652,5 +654,19 @@ describe('router matrix harness and planted-fault mutation helpers', () => {
 		const matrix = readMatrix(MATRICES_DIRECTORY, 'router')
 		const omitted = omitMatrixCatalogValue(matrix, 'method', 'PURGE')
 		expect(omitted.rows.length).toBeLessThanOrEqual(matrix.rows.length)
+	})
+})
+
+describe('TLA_CASES', () => {
+	it('freezes the bounded router concurrency model registry with one control per invariant', () => {
+		expect(Object.isFrozen(TLA_CASES)).toBe(true)
+		expect(TLA_DIRECTORY.endsWith('tla')).toBe(true)
+		expect(TLA_CASES.map((entry) => entry.name)).toStrictEqual([
+			'navigatorGuard',
+			'serverResponseStream',
+		])
+		for (const entry of TLA_CASES) {
+			expect(entry.controls.map((control) => control.target)).toStrictEqual([...entry.invariants])
+		}
 	})
 })
