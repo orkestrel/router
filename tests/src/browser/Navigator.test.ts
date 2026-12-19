@@ -478,6 +478,65 @@ describe('Navigator', () => {
 			expect(errors).toHaveLength(1)
 		})
 
+		it('suppresses error surfacing when a superseded async guard rejects after abort', async () => {
+			const errors: unknown[] = []
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			const rejected = Promise.withResolvers<boolean>()
+			const navigator = createNavigator<PageMeta>({
+				routes: [
+					{ path: '/a', meta: { page: 'a' } },
+					{ path: '/b', meta: { page: 'b' } },
+				],
+				guard: (to, _from, signal) => {
+					if (to.path === '/b') return true
+					signal.addEventListener(
+						'abort',
+						() => {
+							rejected.reject(new DOMException('aborted', 'AbortError'))
+						},
+						{ once: true },
+					)
+					return rejected.promise
+				},
+				on: { navigate: recorder.handler },
+				error: (error) => errors.push(error),
+			})
+			navigators.push(navigator)
+			settleHistory('/')
+			navigator.navigate('/a')
+			navigator.navigate('/b')
+			await waitForDelay()
+			expect(navigator.active?.path).toBe('/b')
+			expect(recorder.calls.map(([match]) => match.path)).toStrictEqual(['/b'])
+			expect(errors).toHaveLength(0)
+		})
+
+		it('suppresses error surfacing when an async guard rejects after destroy aborts its signal', async () => {
+			const errors: unknown[] = []
+			const rejected = Promise.withResolvers<boolean>()
+			const navigator = createNavigator<PageMeta>({
+				routes: [{ path: '/a', meta: { page: 'a' } }],
+				guard: (_to, _from, signal) => {
+					signal.addEventListener(
+						'abort',
+						() => {
+							rejected.reject(new DOMException('destroyed', 'AbortError'))
+						},
+						{ once: true },
+					)
+					return rejected.promise
+				},
+				error: (error) => errors.push(error),
+			})
+			navigators.push(navigator)
+			settleHistory('/')
+			navigator.navigate('/a')
+			navigator.destroy()
+			await waitForDelay()
+			expect(navigator.active).toBeUndefined()
+			expect(errors).toHaveLength(0)
+		})
+
 		it('receives from as undefined on the very first navigation', () => {
 			const seen: Array<RouterMatch<PageMeta> | undefined> = []
 			const navigator = createNavigator<PageMeta>({

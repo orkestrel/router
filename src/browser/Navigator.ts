@@ -330,7 +330,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		try {
 			return await guard(to, from, signal)
 		} catch (error) {
-			this.#surface(error)
+			if (!signal.aborted) this.#surface(error)
 			return false
 		}
 	}
