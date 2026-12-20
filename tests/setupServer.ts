@@ -16,8 +16,6 @@ import net from 'node:net'
 import { join } from 'node:path'
 import { TLSSocket } from 'node:tls'
 import { fileURLToPath } from 'node:url'
-import { setFlagsFromString } from 'node:v8'
-import { runInNewContext } from 'node:vm'
 import { attempt, isContractError } from '@orkestrel/contract'
 import {
 	createRecorder,
@@ -26,7 +24,7 @@ import {
 	waitForCondition,
 	waitForDelay,
 } from '@orkestrel/test'
-import { createLoopback, readErrorCode } from '@orkestrel/test/server'
+import { createLoopback, readCollector, readErrorCode, settleHeap } from '@orkestrel/test/server'
 import { createDispatcher } from '@src/core'
 import { buildRequest, sendResponse } from '@src/server'
 import { createTestBody } from './setup.js'
@@ -944,18 +942,6 @@ export function answerBareHead(message: IncomingMessage, response: ServerRespons
 }
 
 /**
- * Returns the V8 collector, exposing it through `v8.setFlagsFromString` when the process started without it.
- *
- * @returns A function that runs a full collection
- */
-export function readCollector(): () => void {
-	setFlagsFromString('--expose-gc')
-	const collect: unknown = runInNewContext('gc')
-	if (typeof collect !== 'function') throw new Error('the V8 collector is not exposed')
-	return () => void collect()
-}
-
-/**
  * Reads the heap bytes per `buildRequest` call that a run-lived signal alone keeps alive.
  *
  * @remarks
@@ -993,19 +979,6 @@ export async function readHeldHeap(
 	buildClosedRequests(calls, link ? shutdown.signal : undefined)
 	await settleHeap(collect)
 	return shutdown.signal.aborted ? Number.NaN : process.memoryUsage().heapUsed
-}
-
-/**
- * Runs full collections with real turns between them, so closes, finalizers, and weak references settle.
- *
- * @param collect - The V8 collector
- */
-export async function settleHeap(collect: () => void): Promise<void> {
-	collect()
-	await waitForDelay(10)
-	collect()
-	await waitForDelay(10)
-	collect()
 }
 
 /**

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
 import { collectStream, createRecorder, waitForCondition } from '@orkestrel/test'
-import { readMatrix } from '@orkestrel/test/server'
+import { readCollector, readMatrix } from '@orkestrel/test/server'
 import { createTestBody } from './setup.js'
 import {
 	MATRICES_DIRECTORY,
@@ -48,13 +48,11 @@ import {
 	postSequentially,
 	readAbortErrorClass,
 	readBytes,
-	readCollector,
 	readHeldHeap,
 	readUpload,
 	receiveMessage,
 	refuseHeader,
 	RouterScenarioHarness,
-	settleHeap,
 	startPausedResponse,
 	startServer,
 	subtractListeners,
@@ -467,9 +465,8 @@ describe('diagnostics, listeners, retention, and construction instrumentation', 
 		expect(typeof abortClass).toBe('function')
 	})
 
-	it('exposes GC, settles heap, builds closed requests, and measures retention', async () => {
+	it('builds closed requests and measures retention', async () => {
 		const collect = readCollector()
-		await settleHeap(collect)
 		buildClosedRequests(2, undefined)
 		const held = await readHeldHeap(5, false, collect)
 		expect(Number.isFinite(held)).toBe(true)
