@@ -43,7 +43,7 @@ import {
 	subtractListeners,
 	TARGET_CASES,
 	traceUpload,
-	UPLOAD_CHUNK,
+	UPLOAD_BLOCK,
 	UPLOAD_COUNT,
 	UPLOAD_HEAD,
 	UPLOAD_SIZES,
@@ -149,7 +149,7 @@ describe('row X2: a body cancel is no disconnect', () => {
 		const client = await connectClient(server.port)
 		try {
 			client.write(UPLOAD_HEAD)
-			await client.upload(UPLOAD_CHUNK, UPLOAD_COUNT, 5)
+			await client.upload(UPLOAD_BLOCK, UPLOAD_COUNT, 5)
 			client.write(SECOND_REQUEST)
 			const responses = await client.wait(2, 'the 413 and the second response arrive', 5000)
 			const [request] = requireValue(requests.calls[0], 'the server cancelled the upload')
@@ -172,12 +172,12 @@ describe('row X2: a body cancel is no disconnect', () => {
 		const client = await connectClient(server.port)
 		try {
 			client.write(UPLOAD_HEAD)
-			client.write(UPLOAD_CHUNK)
+			client.write(UPLOAD_BLOCK)
 			await waitForCondition(
 				'the server cancels while the upload pauses',
 				() => requests.count === 1,
 			)
-			await client.upload(UPLOAD_CHUNK, UPLOAD_COUNT - 1, 5)
+			await client.upload(UPLOAD_BLOCK, UPLOAD_COUNT - 1, 5)
 			client.write(SECOND_REQUEST)
 			const responses = await client.wait(2, 'the 413 and the second response arrive', 6000)
 			const [request] = requireValue(requests.calls[0], 'the server cancelled the upload')
@@ -198,7 +198,7 @@ describe('row X2: a body cancel is no disconnect', () => {
 		const client = await connectClient(server.port)
 		try {
 			client.write(UPLOAD_HEAD)
-			await client.upload(UPLOAD_CHUNK, UPLOAD_COUNT, 5)
+			await client.upload(UPLOAD_BLOCK, UPLOAD_COUNT, 5)
 			client.write(SECOND_REQUEST)
 			const responses = await client.wait(2, 'both responses arrive', 5000)
 			const [request] = requireValue(requests.calls[0], 'the server read the upload')
@@ -219,7 +219,7 @@ describe('row X2: a body cancel is no disconnect', () => {
 		const client = await connectClient(server.port)
 		try {
 			client.write(UPLOAD_HEAD)
-			client.write(UPLOAD_CHUNK)
+			client.write(UPLOAD_BLOCK)
 			await waitForCondition('the server reads the first chunk', () => requests.count === 1)
 			const [request] = requireValue(requests.calls[0], 'the server read the upload')
 			expect(request.signal.aborted).toBe(false)
@@ -347,9 +347,9 @@ describe('row L: the adapter holds a fixed few listeners per exchange and remove
 			const client = await connectClient(server.port)
 			try {
 				client.write(
-					`POST ${path} HTTP/1.1\r\nHost: app.local\r\nContent-Length: ${UPLOAD_CHUNK.byteLength * count}\r\n\r\n`,
+					`POST ${path} HTTP/1.1\r\nHost: app.local\r\nContent-Length: ${UPLOAD_BLOCK.byteLength * count}\r\n\r\n`,
 				)
-				await client.upload(UPLOAD_CHUNK, count, 1)
+				await client.upload(UPLOAD_BLOCK, count, 1)
 				await waitForCondition('the trace reaches the closed response', () => steps.count === 5, {
 					budget: 5000,
 				})

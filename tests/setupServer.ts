@@ -462,13 +462,13 @@ export const RETENTION_CALLS = 20_000
 export const RETENTION_BOUND = 8
 
 /** Holds one chunk of the paced upload the cancel rows send (row X2). */
-export const UPLOAD_CHUNK: Uint8Array = new Uint8Array(16 * 1024).fill(98)
+export const UPLOAD_BLOCK: Uint8Array = new Uint8Array(16 * 1024).fill(98)
 
 /** Holds how many chunks the paced upload sends. */
 export const UPLOAD_COUNT = 30
 
 /** Holds the request head of the paced upload the cancel rows send. */
-export const UPLOAD_HEAD = `POST /upload HTTP/1.1\r\nHost: app.local\r\nContent-Length: ${UPLOAD_CHUNK.byteLength * UPLOAD_COUNT}\r\n\r\n`
+export const UPLOAD_HEAD = `POST /upload HTTP/1.1\r\nHost: app.local\r\nContent-Length: ${UPLOAD_BLOCK.byteLength * UPLOAD_COUNT}\r\n\r\n`
 
 /** Holds the request the cancel rows send on the same connection after the upload. */
 export const SECOND_REQUEST = 'GET /second HTTP/1.1\r\nHost: app.local\r\n\r\n'
@@ -1278,7 +1278,7 @@ export async function cancelPendingUpload(
 	}
 	const request = buildRequest(message, { response })
 	const reader = requireValue(request.body, 'an upload carries a body').getReader()
-	await readBytes(reader, UPLOAD_CHUNK.byteLength)
+	await readBytes(reader, UPLOAD_BLOCK.byteLength)
 	const pending = reader.read()
 	await reader.cancel('over the limit')
 	await pending

@@ -11,7 +11,7 @@ import {
 	IdleBody,
 	RawClient,
 	ResponseSend,
-	UPLOAD_CHUNK,
+	UPLOAD_BLOCK,
 	WORKSPACE_ROOT,
 	abandonUpload,
 	answerBareHead,
@@ -608,10 +608,10 @@ describe('server exchange and upload trace helpers', () => {
 			).toBe(200)
 			const pendingClient = await connectClient(cancelServer.port)
 			pendingClient.write(
-				`POST /cancel-pending HTTP/1.1\r\nHost: app.local\r\nContent-Length: ${UPLOAD_CHUNK.byteLength * 2}\r\n\r\n`,
+				`POST /cancel-pending HTTP/1.1\r\nHost: app.local\r\nContent-Length: ${UPLOAD_BLOCK.byteLength * 2}\r\n\r\n`,
 			)
-			pendingClient.write(UPLOAD_CHUNK)
-			pendingClient.write(UPLOAD_CHUNK)
+			pendingClient.write(UPLOAD_BLOCK)
+			pendingClient.write(UPLOAD_BLOCK)
 			const replies = await pendingClient.wait(1, 'cancelPendingUpload answers')
 			expect(replies[0]?.status).toBe(413)
 			pendingClient.destroy()
