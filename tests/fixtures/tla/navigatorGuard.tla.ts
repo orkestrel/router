@@ -1,4 +1,7 @@
-// Traces: src/browser/Navigator.ts:156-465
+// Traces: src/browser/Navigator.ts:157-197
+// Traces: src/browser/Navigator.ts:240-260
+// Traces: src/browser/Navigator.ts:360-409
+// Traces: src/browser/Navigator.ts:462-470
 interface NavigatorGuardState {
 	destroyed: boolean
 	pendingA: boolean
@@ -23,6 +26,7 @@ const state: NavigatorGuardState = {
 	lastError: 'none',
 }
 
+// src/browser/Navigator.ts:171-192
 export function start(id: 'a' | 'b'): void {
 	if (state.destroyed) return
 	if (id === 'a') {
@@ -46,6 +50,7 @@ export function start(id: 'a' | 'b'): void {
 	state.abortedB = false
 }
 
+// src/browser/Navigator.ts:157-169, 194-197
 export function interrupt(operation: 'stop' | 'destroy'): void {
 	if (operation === 'destroy') state.destroyed = true
 	if (state.pendingA) {
@@ -58,6 +63,7 @@ export function interrupt(operation: 'stop' | 'destroy'): void {
 	}
 }
 
+// src/browser/Navigator.ts:368-409
 export function resolve(id: 'a' | 'b', outcome: 'allow' | 'deny' | 'reject'): void {
 	if (id === 'a') {
 		if (!state.inflightA) return

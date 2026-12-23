@@ -79,15 +79,16 @@ export interface NavigatorEntry {
  *   after the navigation was SUPERSEDED (`signal.aborted`), is discarded —
  *   `active` stays unchanged and nothing is emitted. `navigate` and an
  *   intercepted link ask the guard before the URL moves, so a veto leaves the
- *   location unchanged too. A `popstate` or `hashchange` asks the guard one
- *   time for a landing that matches a route or the `fallback`, and not for
- *   the entry the navigator last resolved, pushed, or restored. After a
- *   veto there, the navigator moves the browser back to the entry `active`
- *   describes. Without `window.navigation` it does so only when both entries
- *   carry one `series` ({@link NavigatorEntry}); any other entry leaves the
- *   location for the consumer to reconcile with `active`. `signal` fires when a
- *   NEWER navigation starts (or on `stop`/`destroy`), so a slow async guard
- *   can cancel its own work off it. A throw routes to the `error` handler
+ *   location unchanged too. A `popstate` or `hashchange` asks the guard for a
+ *   landing that matches a route or the `fallback`; where `window.navigation`
+ *   exists, one time, and not for the entry and address the navigator last
+ *   resolved, pushed, or restored. After a veto there, the navigator moves
+ *   the browser back to the entry `active` describes. Without
+ *   `window.navigation` it does so only when both entries carry one `series`
+ *   ({@link NavigatorEntry}); any other entry leaves the location for the
+ *   consumer to reconcile with `active`. `signal` fires when a NEWER
+ *   navigation starts (or on `stop`/`destroy`), so a slow async guard can
+ *   cancel its own work off it. A throw routes to the `error` handler
  *   described later in this list and vetoes the navigation.
  * - `intercept` — opt-in same-origin `<a>` click interception (history mode
  *   only): a plain left-click on a same-origin link inside `base` with no

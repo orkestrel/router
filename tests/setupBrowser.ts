@@ -369,6 +369,31 @@ export const GUARDED_MODES: readonly GuardedMode[] = Object.freeze([
 ])
 
 /**
+ * Dispatches one history event as a traversal commits, before the browser's own event and before
+ * `finished` settles.
+ *
+ * @param type - The history event to dispatch
+ * @param reached - Reports whether the entry shown is the awaited one
+ * @returns A controller that is aborted after the dispatch
+ */
+export function dispatchOnCommit(
+	type: 'popstate' | 'hashchange',
+	reached: () => boolean,
+): AbortController {
+	const waiting = new AbortController()
+	window.navigation.addEventListener(
+		'currententrychange',
+		() => {
+			if (!reached()) return
+			waiting.abort()
+			window.dispatchEvent(new Event(type))
+		},
+		{ signal: waiting.signal },
+	)
+	return waiting
+}
+
+/**
  * Hides `window.navigation`, the state of a browser without the Navigation API.
  *
  * @returns A function that shows it again
@@ -507,7 +532,7 @@ export class NavigatorScenarioHarness {
 		if (guard?.indexed !== undefined) this.#indexed = guard.indexed
 		const match = guard?.match ?? 'hit'
 		if (event === 'start') return await this.#applyStart(match)
-		if (event === 'stop') return this.#applyStop()
+		if (event === 'stop') return await this.#applyStop()
 		if (event === 'navigate') return await this.#applyNavigate(match)
 		if (event === 'arrival') return await this.#applyArrival(match)
 		if (event === 'verdict-allow') return await this.#applyVerdictAllow()
@@ -608,44 +633,74 @@ export class NavigatorScenarioHarness {
 		this.#restoring = true
 	}
 
+	// Resolves a verdict the event must have ended: a navigator that still holds it commits it.
+	async #discard(held: PromiseWithResolvers<boolean> | undefined): Promise<void> {
+		if (held === undefined) return
+		const before = this.#events.count
+		held.resolve(true)
+		await waitForDelay()
+		if (this.#events.count > before) this.#pending = held
+	}
+
+	// Lands one browser event and reads whether the navigator commits it or asks the guard for it.
+	async #land(target: string): Promise<boolean> {
+		const before = this.#events.count
+		const held = this.#pending
+		const state: NavigatorEntry = { index: 5, series: 'arrival' }
+		window.history.pushState(state, '', target)
+		window.dispatchEvent(new PopStateEvent('popstate', { state }))
+		await waitForDelay()
+		return this.#events.count > before || this.#pending !== held
+	}
+
 	async #applyStart(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
 		const navigator = this.#navigator
 		if (navigator === undefined || navigator.emitter.destroyed) {
 			navigator?.start()
 			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
 		}
+		const before = this.#events.count
 		if (this.#started) {
 			navigator.start()
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+			return {
+				to: this.readState(),
+				committed: this.#events.count > before ? 'committed' : 'unchanged',
+				restored: 'stayed',
+			}
 		}
-		const before = this.#events.count
+		const held = this.#pending
 		settleHistory(match === 'hit' ? '/b' : '/missing')
 		this.#pending = undefined
 		navigator.start()
 		if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
-		this.#started = true
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: 'stayed',
-		}
+		await this.#discard(held)
+		const committed = this.#events.count > before ? 'committed' : 'unchanged'
+		const pending = this.#pending
+		this.#started = await this.#land('/d')
+		// The guard part of the state is the one the start left, not the one the landing asked for.
+		this.#pending = pending
+		return { to: this.readState(), committed, restored: 'stayed' }
 	}
 
-	#applyStop(): NavigatorObservedOutcome {
+	async #applyStop(): Promise<NavigatorObservedOutcome> {
 		const navigator = this.#navigator
 		if (navigator === undefined || navigator.emitter.destroyed) {
 			navigator?.stop()
 			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
 		}
-		if (!this.#started) {
-			navigator.stop()
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		navigator.stop()
-		this.#started = false
-		this.#restoring = false
+		const before = this.#events.count
+		const held = this.#pending
 		this.#pending = undefined
-		return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		navigator.stop()
+		if (this.#restoring) await waitForHistory('popstate')
+		this.#restoring = false
+		await this.#discard(held)
+		this.#started = await this.#land('/d')
+		return {
+			to: this.readState(),
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
+			restored: 'stayed',
+		}
 	}
 
 	async #applyNavigate(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
@@ -655,18 +710,15 @@ export class NavigatorScenarioHarness {
 			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
 		}
 		const before = this.#events.count
+		const held = this.#pending
 		this.#pending = undefined
-		if (this.#restoring) {
-			navigator.navigate(match === 'hit' ? '/c' : '/missing')
-			this.#restoring = this.#pending === undefined
-			return {
-				to: this.readState(),
-				committed: this.#events.count > before ? 'committed' : 'unchanged',
-				restored: 'stayed',
-			}
-		}
 		navigator.navigate(match === 'hit' ? '/c' : '/missing')
-		if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
+		if (this.#restoring) {
+			this.#restoring = this.#pending === undefined
+		} else {
+			if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
+			await this.#discard(held)
+		}
 		return {
 			to: this.readState(),
 			committed: this.#events.count > before ? 'committed' : 'unchanged',
@@ -676,23 +728,22 @@ export class NavigatorScenarioHarness {
 
 	async #applyArrival(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
 		const navigator = this.#navigator
-		if (navigator === undefined || navigator.emitter.destroyed || !this.#started) {
+		if (navigator === undefined || navigator.emitter.destroyed) {
 			window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
 			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
 		}
+		const before = this.#events.count
 		if (this.#restoring) {
 			await waitForHistory('popstate')
 			this.#restoring = false
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		} else if (this.#started) {
+			const held = this.#pending
+			this.#pending = undefined
+			await this.#land(match === 'hit' ? '/d' : '/missing')
+			await this.#discard(held)
+		} else {
+			this.#started = await this.#land('/d')
 		}
-		const before = this.#events.count
-		this.#pending = undefined
-		const target = match === 'hit' ? '/d' : '/missing'
-		const state: NavigatorEntry = { index: 5, series: 'arrival' }
-		window.history.pushState(state, '', target)
-		const landed = waitForHistory('popstate')
-		window.dispatchEvent(new PopStateEvent('popstate', { state }))
-		await landed
 		return {
 			to: this.readState(),
 			committed: this.#events.count > before ? 'committed' : 'unchanged',
@@ -721,14 +772,16 @@ export class NavigatorScenarioHarness {
 		if (pending === undefined) {
 			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
 		}
+		const before = this.#events.count
 		this.#pending = undefined
 		pending.resolve(false)
 		await Promise.resolve()
 		const willRestore = this.#started && this.#source === 'browser' && this.#indexed === 'indexed'
 		if (willRestore) this.#restoring = true
+		else await waitForDelay()
 		return {
 			to: this.readState(),
-			committed: 'unchanged',
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
 			restored: willRestore ? 'restored' : 'stayed',
 		}
 	}
@@ -738,15 +791,17 @@ export class NavigatorScenarioHarness {
 		if (pending === undefined) {
 			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
 		}
+		const before = this.#events.count
 		this.#pending = undefined
 		pending.reject(new Error('guard rejected'))
 		await Promise.resolve()
 		await Promise.resolve()
 		const willRestore = this.#started && this.#source === 'browser' && this.#indexed === 'indexed'
 		if (willRestore) this.#restoring = true
+		else await waitForDelay()
 		return {
 			to: this.readState(),
-			committed: 'unchanged',
+			committed: this.#events.count > before ? 'committed' : 'unchanged',
 			restored: willRestore ? 'restored' : 'stayed',
 		}
 	}
@@ -782,7 +837,7 @@ export function buildNavigatorMatrixScenarios(): ReadonlyArray<
 		['idle', 'navigate', 'idle-guarding', { guard: 'async', match: 'hit' }],
 		['idle-guarding', 'verdict-allow', 'idle', {}],
 		['idle-guarding', 'verdict-veto', 'idle', {}],
-		['idle-guarding', 'stop', 'idle-guarding', {}],
+		['idle-guarding', 'stop', 'idle', {}],
 		['listening', 'navigate', 'guarding', { guard: 'async', match: 'hit' }],
 		['listening', 'stop', 'idle', {}],
 		['guarding', 'verdict-allow', 'listening', { source: 'request' }],
@@ -851,11 +906,13 @@ export async function buildNavigatorMatrixCases(): Promise<readonly MatrixCase[]
 		['listening', 'navigate', { guard: 'unguarded', match: 'hit' }],
 		['listening', 'navigate', { guard: 'unguarded', match: 'miss' }],
 		['listening', 'navigate', { guard: 'async', match: 'hit' }],
+		['guarding', 'navigate', { guard: 'async', match: 'hit' }],
 		['idle', 'arrival', {}],
 		['idle-guarding', 'arrival', {}],
 		['listening', 'arrival', { guard: 'unguarded', match: 'hit', indexed: 'unindexed' }],
 		['listening', 'arrival', { guard: 'unguarded', match: 'miss', indexed: 'unindexed' }],
 		['listening', 'arrival', { guard: 'async', match: 'hit', indexed: 'unindexed' }],
+		['guarding', 'arrival', { guard: 'async', match: 'hit', indexed: 'unindexed' }],
 		['restoring', 'arrival', {}],
 		['restoring', 'navigate', { guard: 'async', match: 'hit' }],
 		['idle', 'verdict-allow', {}],

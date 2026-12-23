@@ -382,9 +382,10 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - When the browser moves the URL first (`popstate` or `hashchange`), a
       landing that matches a route or the `fallback` asks the guard one time, and
       one the guard allows emits `navigate`. A landing that matches neither asks
-      no guard and leaves `active` `undefined`. An event at the entry the
-      navigator last resolved, pushed, or restored, known by
-      `navigation.currentEntry.key`, resolves nothing and aborts nothing.
+      no guard and leaves `active` `undefined`. Where `window.navigation`
+      exists, an event at the entry and address the navigator last resolved,
+      pushed, or restored, known by `navigation.currentEntry.key` and
+      `location.href`, resolves nothing and aborts nothing.
     - A veto of such a landing restores the entry `active` describes with
       `navigation.traverseTo`, whoever wrote the landed entry. One restore runs
       at a time. A `navigate` made meanwhile waits for it to end, unless a later
@@ -396,17 +397,31 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
       at a time. Any other entry leaves the location where the browser put it,
       and the consumer reconciles it with `active`. A `navigate` does not wait
       there, a `go` that lands after a push or a `stop` resolves as a landing of
-      its own, a `go` that never lands holds later restores back until a
-      `navigate` or a `stop`, and a `hashchange` can ask the guard again for one
-      landing (known limitations).
-    - Where `window.navigation` exists, a URL that `history.replaceState` or
-      `location.replace` writes over the entry last resolved is not resolved, and
-      `active` keeps the previous match (known limitation).
+      its own, and a `go` that never lands holds later restores back until a
+      `navigate` the guard does not refuse, a `stop`, or an event at the active entry, at the
+      entry the `go` leads to, or outside the series. With no `go` outstanding,
+      an event at the active entry resolves again and supersedes a pending
+      navigation. While one is outstanding, that event counts as its landing and
+      supersedes nothing. A second event at a landing asks the guard again. A
+      `go` that lands after an allowed landing can count as a landing of its own
+      and hold later restores back (known limitations).
+    - Where `window.navigation` exists, an address a consumer writes during the
+      navigator's own push, or on the restored entry before the restore ends,
+      counts as seen, so its event resolves nothing (known limitation).
+    - A `navigate` that waits after `stop` and `start` during a restore runs also
+      when the guard of that `start` navigates, or stops and starts (known
+      limitation).
+    - A `navigate` made during the `replaceState` of `start` is emitted twice
+      without a guard and dropped with one (known limitation).
+    - A veto of a URL that `history.replaceState` or a fragment
+      `location.replace` wrote over the active entry leaves that URL in the
+      address bar, because the entry is the active one (known limitation).
     - In hash mode, a traversal between two entries with one hash fires no
       `hashchange`, so the navigator does not see it (known limitation). A later
       veto returns to the entry it last saw.
     - In hash mode, the `hashchange` of a traversal made before a `navigate`
-      supersedes that `navigate` while its verdict is pending (known limitation).
+      supersedes that `navigate` while its verdict is pending or it waits for a
+      restore (known limitation).
     - An entry a consumer pushes stays until an event resolves it. The browser
       leaves one pushed during a backward restore (known limitation).
     - A native link can remove the active entry from the history (known

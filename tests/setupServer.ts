@@ -1971,7 +1971,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			{
 				target: 'noSupersededCommit',
 				from: "\tif (state.abortedB) return\n\tstate.pendingB = false\n\tif (outcome === 'allow') {\n\t\tstate.lastCommit = state.destroyed ? 'destroyed' : state.abortedB ? 'aborted' : 'live'",
-				to: "\tstate.pendingB = false\n\tif (outcome === 'allow') {\n\t\tstate.lastCommit = state.destroyed ? 'destroyed' : state.abortedB ? 'aborted' : 'live'",
+				to: "\tif (state.abortedB && state.destroyed) return\n\tstate.pendingB = false\n\tif (outcome === 'allow') {\n\t\tstate.lastCommit = state.destroyed ? 'destroyed' : state.abortedB ? 'aborted' : 'live'",
 			},
 			{
 				target: 'noAbortedErrorSurfaced',
@@ -1989,7 +1989,7 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		name: 'navigatorRestore',
 		subjects: ['src/browser/Navigator.ts'],
 		deadlock: false,
-		contract: 'tests/src/browser/Navigator.test.ts:1572',
+		contract: 'tests/src/browser/Navigator.test.ts:1658',
 		invariants: [
 			'locationShowsActive',
 			'refusedNeverActive',
@@ -2002,12 +2002,18 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			'consumerEntryStays',
 			'stopKeepsTraversal',
 		],
-		states: 4_100,
+		states: 14_000,
+		stored: 1_500_000,
 		controls: [
 			{
 				target: 'locationShowsActive',
 				from: "\tif (verdict === 'refuse') {\n\t\tsettle()\n\t\treturn\n\t}\n\taccept(target",
 				to: "\tif (verdict === 'refuse') {\n\t\treturn\n\t}\n\taccept(target",
+			},
+			{
+				target: 'locationShowsActive',
+				from: 'state.rejections = state.shown || target !== state.active ? 0',
+				to: 'state.rejections = state.shown ? 0',
 			},
 			{
 				target: 'refusedNeverActive',
@@ -2046,8 +2052,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			},
 			{
 				target: 'lastAllowedWins',
-				from: '\tstate.last = target\n\tstate.active = target\n',
-				to: '\tstate.last = target\n',
+				from: '\tstate.active = target\n',
+				to: '',
 			},
 			{
 				target: 'consumerEntryStays',
@@ -2056,8 +2062,8 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 			},
 			{
 				target: 'stopKeepsTraversal',
-				from: '\tstate.starting = false\n\tsupersede()\n}\n',
-				to: '\tstate.starting = false\n}\n',
+				from: '\tsupersede()\n\tstate.started = false\n',
+				to: '\tstate.started = false\n',
 			},
 		],
 	},

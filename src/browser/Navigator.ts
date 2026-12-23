@@ -80,6 +80,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	#entry: NavigatorEntry | undefined
 	#key: string | undefined
 	#seen: string | undefined
+	#address: string | undefined
 	#restoring: string | undefined
 	#queued: string | undefined
 	#starting = false
@@ -154,6 +155,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	}
 
 	stop(): void {
+		this.#supersede()
 		if (!this.#started) return
 		this.#started = false
 		if (!this.#history) {
@@ -164,7 +166,6 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		}
 		this.#starting = false
 		this.#rewinding = undefined
-		this.#supersede()
 	}
 
 	navigate(path: string): void {
@@ -180,14 +181,10 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 			this.#queued = path
 			return
 		}
-		if (to === undefined) {
-			this.#miss(this.#push(url), this.#locate())
-			return
-		}
 		const handle = createAbort()
 		const guard = this.#guard
-		if (guard === undefined) {
-			this.#commit(to, this.#push(url), this.#locate(), handle)
+		if (to === undefined || guard === undefined) {
+			this.#advance(to, url, handle)
 			return
 		}
 		this.#pending.add(handle)
@@ -196,7 +193,6 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 
 	destroy(): void {
 		this.stop()
-		this.#supersede()
 		this.#emitter.destroy()
 	}
 
@@ -208,8 +204,8 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		if (key === undefined) {
 			this.#rewound()
 		} else if (key === this.#restoring) {
-			this.#seen = key
-		} else if (key === this.#seen) {
+			this.#mark()
+		} else if (key === this.#seen && window.location.href === this.#address) {
 			this.#settle()
 		} else {
 			this.#resolve(this.#position())
@@ -246,7 +242,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		const key = this.#locate()
 		this.#supersede()
 		this.#starting = false
-		this.#seen = key
+		this.#mark()
 		if (to === undefined) {
 			this.#miss(landed, key)
 			this.#settle()
@@ -291,13 +287,32 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		const current = this.#position()
 		this.#rewinding = undefined
 		if (!this.#history && url.hash === window.location.hash) {
-			this.#seen = this.#locate()
+			this.#mark()
 			return current
 		}
 		const next = current === undefined ? undefined : { ...current, index: current.index + 1 }
 		window.history.pushState(next ?? null, '', this.#history ? url.href : url.hash)
-		this.#seen = this.#locate()
+		this.#mark()
 		return next
+	}
+
+	// Push an entry and commit it. `pushState` fires `currententrychange` before it returns, so the
+	// handle joins the emissions first, and a `navigate` made there defers.
+	#advance(to: RouterMatch<Meta> | undefined, url: URL, handle: AbortInterface): void {
+		this.#emissions.add(handle)
+		try {
+			const entry = this.#push(url)
+			if (to === undefined) this.#miss(entry, this.#locate())
+			else this.#commit(to, entry, this.#locate(), handle)
+		} finally {
+			this.#emissions.delete(handle)
+		}
+	}
+
+	// `replaceState` and `location.replace` keep the key, so the address stands beside it.
+	#mark(): void {
+		this.#seen = this.#locate()
+		this.#address = window.location.href
 	}
 
 	#locate(): string | undefined {
@@ -357,9 +372,10 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		url: URL,
 		handle: AbortInterface,
 	): Promise<void> {
-		const allowed = await this.#verdict(guard, to, from, handle)
-		if (allowed === undefined) return
-		if (allowed) this.#commit(to, this.#push(url), this.#locate(), handle)
+		const allowed = await this.#judge(guard, to, from, handle.signal)
+		if (handle.signal.aborted) return
+		this.#pending.delete(handle)
+		if (allowed) this.#advance(to, url, handle)
 		else this.#settle()
 	}
 
@@ -371,23 +387,11 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		key: string | undefined,
 		handle: AbortInterface,
 	): Promise<void> {
-		const allowed = await this.#verdict(guard, to, from, handle)
-		if (allowed === undefined) return
+		const allowed = await this.#judge(guard, to, from, handle.signal)
+		if (handle.signal.aborted) return
+		this.#pending.delete(handle)
 		if (allowed) this.#commit(to, landed, key, handle)
 		this.#settle()
-	}
-
-	// A verdict that arrives after its navigation was superseded is absent.
-	async #verdict(
-		guard: NonNullable<NavigatorOptions<Meta>['guard']>,
-		to: RouterMatch<Meta>,
-		from: RouterMatch<Meta> | undefined,
-		handle: AbortInterface,
-	): Promise<boolean | undefined> {
-		const allowed = await this.#judge(guard, to, from, handle.signal)
-		if (handle.signal.aborted) return undefined
-		this.#pending.delete(handle)
-		return allowed
 	}
 
 	async #judge(
@@ -405,8 +409,9 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	}
 
 	// Restore the active entry from an entry an event resolved, then run the `navigate` that waited.
-	// An entry a consumer pushed stays until an event resolves it. `rejections` counts the restores
-	// rejected in a row; a second one means the entry is gone.
+	// An entry a consumer pushed stays until an event resolves it, except one pushed during a
+	// backward restore, which the browser leaves. `rejections` counts the restores rejected in a row;
+	// a second one means the entry is gone.
 	#settle(rejections = 0): void {
 		if (this.#restoring !== undefined || this.#pending.size > 0) return
 		if (this.#started) {
@@ -430,14 +435,14 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		const { committed, finished } = window.navigation.traverseTo(key)
 		const [end] = await Promise.allSettled([finished, committed])
 		this.#restoring = undefined
-		if (this.#locate() === key) this.#seen = key
+		if (this.#locate() === key) this.#mark()
 		if (!this.#starting) {
 			this.#settle(end.status === 'fulfilled' || key !== this.#key ? 0 : rejections + 1)
 			return
 		}
 		const path = this.#queued
 		this.#open()
-		if (path !== undefined) this.navigate(path)
+		if (path !== undefined && this.#started) this.navigate(path)
 	}
 
 	// The distance between two entries is known only inside one series, so any other entry leaves the

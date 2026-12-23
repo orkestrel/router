@@ -14,6 +14,7 @@ import {
 	createAnchor,
 	createScriptedGuard,
 	createStubNavigator,
+	dispatchOnCommit,
 	drainNavigators,
 	hideNavigation,
 	safeClick,
@@ -141,6 +142,27 @@ describe('browser setup helpers', () => {
 		expect(guarded.active?.path).toBe('/b')
 		expect(read()).toBe('/b')
 		drainNavigators(pageNavigators)
+	})
+
+	it('dispatches one event at the commit of the awaited entry', async () => {
+		settleHistory('/first')
+		window.history.pushState(null, '', '/second')
+		const recorder = createRecorder<readonly [string]>()
+		const waiting = dispatchOnCommit('hashchange', () => window.location.pathname === '/first')
+		window.addEventListener(
+			'hashchange',
+			() => {
+				recorder.handler(window.location.pathname)
+			},
+			{ once: true },
+		)
+		window.history.replaceState(null, '', '/second')
+		expect(waiting.signal.aborted).toBe(false)
+		const landed = waitForHistory('popstate')
+		window.history.back()
+		await landed
+		expect(waiting.signal.aborted).toBe(true)
+		expect(recorder.calls).toEqual([['/first']])
 	})
 
 	it('hides window.navigation until the returned function shows it again', () => {
