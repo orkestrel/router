@@ -1091,7 +1091,7 @@ export const NAVIGATOR_MATCHES = Object.freeze(['hit', 'miss'] as const)
 /** Lists the navigation initiation sources modeled by `navigator.md`. */
 export const NAVIGATOR_SOURCES = Object.freeze(['request', 'browser'] as const)
 
-/** Lists whether a browser history entry carries a navigator index. */
+/** Lists whether a landed history entry carries an index in the series of the active entry. */
 export const NAVIGATOR_INDEXED = Object.freeze(['indexed', 'unindexed'] as const)
 
 /** Lists the spoken-rationale grounding pairs checked against `navigator.md`. */

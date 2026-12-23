@@ -1,4 +1,4 @@
-import type { NavigatorInterface, NavigatorOptions } from '../src/browser/types.js'
+import type { NavigatorEntry, NavigatorInterface, NavigatorOptions } from '../src/browser/types.js'
 import type { MatrixCase, RecorderInterface, StateScenario } from '@orkestrel/test'
 import type { NavigatorLifecycleEvent, NavigatorLifecycleState } from './setup.js'
 import { createRecorder, waitForDelay, waitForEvent } from '@orkestrel/test'
@@ -618,9 +618,10 @@ export class NavigatorScenarioHarness {
 		const before = this.#events.count
 		this.#pending = undefined
 		const target = match === 'hit' ? '/d' : '/missing'
-		window.history.replaceState({ index: 5 }, '', target)
+		const state: NavigatorEntry = { index: 5, series: 'arrival' }
+		window.history.replaceState(state, '', target)
 		const landed = waitForHistory('popstate')
-		window.dispatchEvent(new PopStateEvent('popstate', { state: { index: 5 } }))
+		window.dispatchEvent(new PopStateEvent('popstate', { state }))
 		await landed
 		return {
 			to: this.readState(),

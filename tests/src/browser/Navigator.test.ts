@@ -1,4 +1,8 @@
-import type { NavigatorInterface, NavigatorOptions } from '../../../src/browser/types.js'
+import type {
+	NavigatorEntry,
+	NavigatorInterface,
+	NavigatorOptions,
+} from '../../../src/browser/types.js'
 import type { PageMeta } from '../../setupBrowser.js'
 import type { RouterMatch } from '../../../src/core/types.js'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest'
@@ -815,7 +819,7 @@ describe('Navigator', () => {
 			const signal = scripted.recorder.calls.find(([path]) => path === '/d')?.[1]
 			expect(navigator.active?.path).toBe('/d')
 			expect(window.location.pathname).toBe('/d')
-			expect(window.history.state).toEqual({ index: 3 })
+			expect(window.history.state).toMatchObject({ index: 3 })
 			expect(window.history.length).toBe(length + 1)
 			expect(signal?.aborted).toBe(false)
 		})
@@ -865,7 +869,7 @@ describe('Navigator', () => {
 			const signal = scripted.recorder.calls.find(([path]) => path === '/d')?.[1]
 			expect(navigator.active?.path).toBe('/d')
 			expect(window.location.pathname).toBe('/d')
-			expect(window.history.state).toEqual({ index: 3 })
+			expect(window.history.state).toMatchObject({ index: 3 })
 			expect(window.history.length).toBe(length + 1)
 			expect(signal?.aborted).toBe(false)
 		})
@@ -916,7 +920,7 @@ describe('Navigator', () => {
 			await restored
 			verdict.resolve(true)
 			await waitForDelay()
-			expect(window.history.state).toEqual({ index: 3 })
+			expect(window.history.state).toMatchObject({ index: 3 })
 			const arrived = waitForHistory('popstate')
 			window.history.back()
 			await arrived
@@ -947,7 +951,7 @@ describe('Navigator', () => {
 			// A traversal lands in a later task, so the case waits long enough for the restore to land.
 			await waitForDelay(100)
 			expect(window.location.pathname).toBe('/d')
-			expect(window.history.state).toEqual({ index: 2 })
+			expect(window.history.state).toMatchObject({ index: 2 })
 			window.history.pushState(null, '', `${window.location.pathname}#app`)
 			navigator.navigate('/a')
 			const landed = waitForHistory('popstate')
@@ -969,7 +973,7 @@ describe('Navigator', () => {
 			const navigator = await startGuardedHistory(navigators, scripted.guard)
 			navigator.navigate('/d')
 			await waitForDelay()
-			expect(window.history.state).toEqual({ index: 3 })
+			expect(window.history.state).toMatchObject({ index: 3 })
 			window.history.pushState(null, '', `${window.location.pathname}#app`)
 			navigator.navigate('/a')
 			const landed = waitForHistory('popstate')
@@ -1034,6 +1038,148 @@ describe('Navigator', () => {
 				true,
 			)
 			expect(navigator.active?.path).toBe('/c')
+		})
+	})
+
+	// A restart is `destroy` on one navigator and a start of the next on the same history entry, the
+	// state a page reload leaves behind.
+	describe('a landing after a restart', () => {
+		it('resolves the entry Back returns to after a restart on a linked entry in hash mode', async () => {
+			await setHash('#/a')
+			const first = startNavigator(navigators, GUARD_ROUTES)
+			const anchor = createAnchor('#/b')
+			try {
+				const linked = waitForHistory('hashchange')
+				anchor.click()
+				await linked
+			} finally {
+				anchor.remove()
+			}
+			first.destroy()
+			const navigator = startNavigator(navigators, GUARD_ROUTES)
+			expect(navigator.active?.path).toBe('/b')
+			const landed = waitForHistory('hashchange')
+			window.history.back()
+			await landed
+			expect(window.location.hash).toBe('#/a')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('resolves the entry Back returns to after a restart on an unwritten entry in history mode', async () => {
+			settleHistory('/a')
+			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			first.destroy()
+			window.history.pushState(null, '', '/b')
+			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			expect(navigator.active?.path).toBe('/b')
+			const landed = waitForHistory('popstate')
+			window.history.back()
+			await landed
+			expect(window.location.pathname).toBe('/a')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('resolves a landing that follows a traversal between two entries with one hash', async () => {
+			await setHash('#/b')
+			const first = startNavigator(navigators, GUARD_ROUTES)
+			const anchor = createAnchor('#/a')
+			try {
+				const linked = waitForHistory('hashchange')
+				anchor.click()
+				await linked
+			} finally {
+				anchor.remove()
+			}
+			window.history.replaceState(window.history.state, '', '#/b')
+			first.destroy()
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			startNavigator(navigators, GUARD_ROUTES, { on: { navigate: recorder.handler } })
+			const returned = waitForHistory('popstate')
+			window.history.back()
+			await returned
+			window.history.replaceState(window.history.state, '', '#/a')
+			const landed = waitForHistory('hashchange')
+			window.history.forward()
+			await landed
+			expect(window.location.hash).toBe('#/b')
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/b', '/b'])
+		})
+
+		it('resolves again on a landing on the active entry when no restore is under way', async () => {
+			settleHistory('/a')
+			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			navigator.navigate('/b')
+			window.history.pushState(null, '', '/b#app')
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			navigator.emitter.on('navigate', recorder.handler)
+			const landed = waitForHistory('popstate')
+			window.history.back()
+			await landed
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/b'])
+			expect(navigator.active?.path).toBe('/b')
+		})
+
+		it('leaves the location where a vetoed Back put it when another start wrote the entry', async () => {
+			settleHistory('/a')
+			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			first.navigate('/b')
+			first.destroy()
+			window.history.pushState(null, '', '/c')
+			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+				history: true,
+				guard: (to) => to.path !== '/b',
+			})
+			await waitForDelay()
+			const landed = waitForHistory('popstate')
+			window.history.back()
+			await landed
+			// A traversal lands in a later task, so the case waits long enough for a restore to land.
+			await waitForDelay(100)
+			expect(window.location.pathname).toBe('/b')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('writes one series over the entries it pushes and another at a start on an unwritten entry', () => {
+			settleHistory('/a')
+			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			const opened: NavigatorEntry = window.history.state
+			first.navigate('/b')
+			const pushed: NavigatorEntry = window.history.state
+			first.destroy()
+			window.history.pushState(null, '', '/c')
+			startNavigator(navigators, GUARD_ROUTES, { history: true })
+			const reopened: NavigatorEntry = window.history.state
+			expect(opened).toEqual({ index: 0, series: expect.any(String) })
+			expect(pushed).toEqual({ index: 1, series: opened.series })
+			expect(reopened).toEqual({ index: 0, series: expect.any(String) })
+			expect(reopened.series).not.toBe(opened.series)
+		})
+
+		it('opens a series at a start on an entry that holds an index and no series', () => {
+			window.history.replaceState({ index: 7 }, '', '/a')
+			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			expect(window.history.state).toEqual({ index: 0, series: expect.any(String) })
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('moves the location back on a veto after a restart on an entry the navigator wrote', async () => {
+			settleHistory('/a')
+			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			first.navigate('/b')
+			first.destroy()
+			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+				history: true,
+				guard: (to) => to.path !== '/a',
+			})
+			await waitForDelay()
+			const refused = waitForHistory('popstate')
+			window.history.back()
+			await refused
+			expect(window.location.pathname).toBe('/a')
+			const restored = waitForHistory('popstate')
+			await restored
+			expect(window.location.pathname).toBe('/b')
+			expect(navigator.active?.path).toBe('/b')
 		})
 	})
 

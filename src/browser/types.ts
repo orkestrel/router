@@ -39,6 +39,20 @@ export type NavigatorEventMap<Meta> = {
 }
 
 /**
+ * Represents the `history.state` a `Navigator` writes on a history entry.
+ *
+ * @remarks
+ * - `index`: the place of the entry in its series, from 0.
+ * - `series`: the id of one unbroken count of entries. `start` opens a series on an entry that
+ *   holds none, and each pushed entry carries the series on. Two indexes compare only inside one
+ *   series.
+ */
+export interface NavigatorEntry {
+	readonly index: number
+	readonly series: string
+}
+
+/**
  * Represents the options for `createNavigator` — the `routes` to dispatch between, the
  * navigation substrate, the optional guard hook, and the Emitter pattern's
  * wiring.
@@ -65,11 +79,12 @@ export type NavigatorEventMap<Meta> = {
  *   after the navigation was SUPERSEDED (`signal.aborted`), is discarded —
  *   `active` stays unchanged and nothing is emitted. `navigate` and an
  *   intercepted link ask the guard before the URL moves, so a veto leaves the
- *   location unchanged too. After a `popstate` or `hashchange` veto, the
- *   navigator moves the browser back to the entry `active` describes when
- *   both entries carry the index it writes into `history.state`; an entry it
- *   did not write leaves the location for the consumer to reconcile with
- *   `active`. `signal` fires when a
+ *   location unchanged too. A `popstate` or `hashchange` asks the guard on
+ *   every landing, one on the entry `active` describes included, except the
+ *   landing of a restore. After a veto there, the navigator moves the browser
+ *   back to the entry `active` describes when both entries carry one `series`
+ *   ({@link NavigatorEntry}); any other entry leaves the location for the
+ *   consumer to reconcile with `active`. `signal` fires when a
  *   NEWER navigation starts (or on `stop`/`destroy`), so a slow async guard
  *   can cancel its own work off it. A throw routes to the `error` handler
  *   described later in this list and vetoes the navigation.
@@ -132,9 +147,9 @@ export interface NavigatorInterface<Meta> {
 	 *
 	 * @remarks
 	 * Hash mode binds `hashchange`; history mode binds `popstate` and, where `intercept`
-	 * is set, same-origin link interception. The current history entry gets
-	 * `{ index: 0 }` as its `history.state` when it carries no index. After `destroy`,
-	 * it does nothing.
+	 * is set, same-origin link interception. A current history entry that carries no
+	 * {@link NavigatorEntry} gets one as its `history.state`, with `index` 0 and a
+	 * `series` of its own. After `destroy`, it does nothing.
 	 */
 	start(): void
 	/** Stops listening and aborts any pending guard — idempotent. */
@@ -144,10 +159,11 @@ export interface NavigatorInterface<Meta> {
 	 * mode, the `base`-joined path in history mode) and commits.
 	 *
 	 * @remarks
-	 * The pushed entry's `history.state` is `{ index }`, one past the current entry's.
-	 * A hash navigation to the hash the location shows keeps its entry and resolves
-	 * directly. Thrown when the history-mode path resolves on another origin: a
-	 * `ContractError` coded `pattern`. After `destroy`, it does nothing.
+	 * The pushed entry's `history.state` is a {@link NavigatorEntry} in the current entry's
+	 * `series`, one past its `index`, or `null` when the current entry carries none. A hash
+	 * navigation to the hash the location shows keeps its entry and resolves directly. Thrown
+	 * when the history-mode path resolves on another origin: a `ContractError` coded
+	 * `pattern`. After `destroy`, it does nothing.
 	 */
 	navigate(path: string): void
 	/** Stops listening, aborts any pending guard, and tears down the emitter. */

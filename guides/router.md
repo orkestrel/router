@@ -152,6 +152,7 @@ Browser and server usage appear under [Patterns](#patterns).
 | `DispatcherInterface`    | interface | `{ router, emitter, add(), group(), match(), handle(), destroy() }`                                                                                                                                                                                                                                                                                                               | Represents the fetch-standard, method-dimensioned dispatch entity contract (the behavioral-interface role for the one-class-per-file `Dispatcher`). Layers HTTP method dispatch and web-standard `Request`/`Response` handling over a single internal `Router<RouteRecord<TState>>`.                                                                                                                                                                                                                   |
 | `DispatchGroupInterface` | interface | `{ prefix, add(), group() }`                                                                                                                                                                                                                                                                                                                                                      | Represents a prefix-scoped registration handle over a `DispatcherInterface` — the method-dimensioned counterpart of `GroupInterface`.                                                                                                                                                                                                                                                                                                                                                                  |
 | `NavigatorEventMap`      | type      | `{ readonly navigate: readonly [match: RouterMatch<Meta>]; }`                                                                                                                                                                                                                                                                                                                     | Represents the `Navigator`'s event map — the single `navigate` signal a consumer observes.                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `NavigatorEntry`         | interface | `{ index, series }`                                                                                                                                                                                                                                                                                                                                                               | Represents the `history.state` a `Navigator` writes on a history entry.                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `NavigatorOptions`       | interface | `{ routes, history?, base?, fallback?, guard?, intercept?, sensitive?, on?, error? }`                                                                                                                                                                                                                                                                                             | Represents the options for `createNavigator` — the `routes` to dispatch between, the navigation substrate, the optional guard hook, and the Emitter pattern's wiring.                                                                                                                                                                                                                                                                                                                                  |
 | `NavigatorInterface`     | interface | `{ router, emitter, active, start(), stop(), navigate(), destroy() }`                                                                                                                                                                                                                                                                                                             | Represents the headless History/hash navigation entity contract (the behavioral-interface role for the one-class-per-file `Navigator`). Composes a core `Router<Meta>`, resolves the current location on `start()` and on every subsequent navigation event, tracks `active`, and emits `navigate` through the `EmitterInterface`.                                                                                                                                                                     |
 | `RequestOptions`         | interface | `{ origin?, response?, signal? }`                                                                                                                                                                                                                                                                                                                                                 | Represents the options for `buildRequest` — URL origin, response-side disconnect tracking, and a linked cancellation signal.                                                                                                                                                                                                                                                                                                                                                                           |
@@ -358,9 +359,14 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     coded `pattern` for a path that resolves on another origin, such as
     `//elsewhere.example/b`, before the guard runs; 0.0.22 handed that path to
     `pushState`, which threw a `DOMException`. `navigate` pushes an
-    entry in both modes, `#path` in hash mode, and writes `{ index }` into its
-    `history.state`; `start` writes `{ index: 0 }` to an entry that carries no
-    index. A hash `navigate` to the hash the location shows keeps its entry.
+    entry in both modes, `#path` in hash mode. Its `history.state` is a
+    `NavigatorEntry`, `{ index, series }`: `start` writes `index` 0 and a random
+    `series` to an entry that carries none, and `navigate` pushes the next
+    `index` in the same `series`. A `navigate` from an entry that carries none,
+    such as one a native link created, pushes `null`. 0.0.32 wrote `{ index }`,
+    so an entry it wrote carries no `NavigatorEntry` until a `start` on that
+    entry writes one. A hash `navigate` to the hash the location shows keeps its
+    entry.
 15. **Fallback semantics.** A location that matches nothing, or in history
     mode lies outside `base`, resolves the configured `fallback` pattern
     (default: the first route's path) through the same engine. 0.0.22 matched
@@ -373,12 +379,22 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - `navigate` and an intercepted link ask the guard before the URL moves: a
       veto leaves the location, the history length, and `active` unchanged,
       and an allowed navigation pushes its entry, then commits.
-    - When the browser moves the URL first (`popstate` or `hashchange`), a veto
-      moves it back with `history.go` to the entry `active` describes, by the
-      `index` both entries carry. An entry the navigator did not write — a
-      native fragment link, an address-bar edit, or an entry from before
-      `start` — carries no index: the location stays where the browser put
-      it, `active` stays unchanged, and the consumer reconciles them.
+    - When the browser moves the URL first (`popstate` or `hashchange`), every
+      landing resolves and asks the guard, one on the entry `active` describes
+      included, and a hit the guard allows emits `navigate`. Only the landing of
+      a restore resolves nothing and aborts nothing.
+    - A veto of such a landing moves the browser back with `history.go` to the
+      entry `active` describes, by the difference of the two `index` values, when
+      both entries carry one `series`. For an entry of another `series`, or one
+      the navigator did not write — a native fragment link, an address-bar
+      edit, or an entry from before `start` — the location stays where the
+      browser put it, `active` stays unchanged, and the consumer reconciles
+      them.
+    - In hash mode, a traversal between two entries with one hash fires no
+      `hashchange`, so the navigator does not see it (known limitation). A later
+      veto returns to the entry it last saw. When a consumer replaces the refused
+      hash with the active one during a restore, the restore reports no landing,
+      and the next arrival is skipped if it lands on the active entry.
     - Each navigation holds an `@orkestrel/abort` handle until its verdict
       arrives. A newer navigation, `stop`, and `destroy` abort every pending
       handle, and a verdict that resolves after its abort (`signal.aborted`)
@@ -648,11 +664,13 @@ link asks the guard before the URL moves, so a vetoed one leaves the address bar
 alone. In 0.0.22 both moved the URL first and asked the guard after, and no veto moved
 the browser back, so the address bar kept the vetoed location while `active` kept the
 previous match. When the browser moves first, through back, forward, a native fragment
-link, or an address-bar edit, a veto of an entry the navigator wrote moves the
-browser back to the entry `active` describes. For an entry it did not write, the
-address bar keeps the vetoed location while `active` keeps the previous match:
-compare `location` with `active` in your own `hashchange` or `popstate` listener
-and `navigate` to the location you want.
+link, or an address-bar edit, a veto moves the browser back to the entry `active`
+describes when both entries carry one `series`. A page reload on an entry the
+navigator wrote keeps its `series`, and a `start` on any other entry opens another.
+For an entry of another `series`, or one the navigator did not write, the address bar
+keeps the vetoed location while `active` keeps the previous match: compare `location`
+with `active` in your own `hashchange` or `popstate` listener and `navigate` to the
+location you want.
 
 ```ts
 import { createNavigator } from '@orkestrel/router/browser'
@@ -813,9 +831,10 @@ const server = http.createServer((incoming, response) => {
 - [`tests/src/browser/Navigator.test.ts`](../tests/src/browser/Navigator.test.ts) —
   hash and history modes, `navigate()`/`active`/`navigate` event, fallback
   semantics, guard veto (sync + async, including supersede-discard), the guard
-  before the URL moves, the restore after a browser-initiated veto, a `navigate`
-  from a `navigate` listener, calls after `destroy`, link interception on/off and
-  outside `base`, `base` and hash text compared in one form,
+  before the URL moves, the restore after a browser-initiated veto, a landing
+  after a restart and the `NavigatorEntry` each entry holds, a `navigate` from a
+  `navigate` listener, calls after `destroy`, link interception on/off and outside
+  `base`, `base` and hash text compared in one form,
   `start`/`stop`/`destroy` idempotence, every door (history and hash `navigate`,
   the configured and default fallback, raw and encoded text through `router.match`)
   reaching a literal the path encoder changes,

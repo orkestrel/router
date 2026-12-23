@@ -7,6 +7,9 @@ How does the browser `Navigator` transition across start, stop, guarded navigati
 - Every condition cell is checked against the evaluated subject; a blank cell matches any value.
 - `from` and `to` name the lifecycle state of a `Navigator` instance; `destroyed` is terminal.
 - `guard`, `match`, `source`, and `indexed` constrain navigation, arrival, and verdict transitions; blank cells apply across all values of that axis.
+- `indexed` means the landed entry holds an index in the series of the active entry; `unindexed` covers an entry of another series and an entry the navigator did not write.
+- `arrival` covers a landing on the active entry too, and it resolves by the `listening` and `guarding` rows. From `restoring`, `arrival` is the landing of the restore; an arrival at another entry there resolves by the `listening` rows.
+- Stated limit in hash mode: a traversal between two entries with one hash fires no `hashchange`, so it is no `arrival`. A restore between two such entries reports no landing, and `restoring` lasts until the next arrival, push, or stop.
 - Every row concludes `to`, `committed`, and `restored` as single positive scalars; `holds` rules apply to both `today` and `ruled`.
 
 ## Axes
