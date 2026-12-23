@@ -15,6 +15,7 @@ import {
 	ENCODED_BASES,
 	ENCODED_HASHES,
 	GUARD_ROUTES,
+	GUARDED_MODES,
 	HASH_ROUTES,
 	buildDoorRoutes,
 	createAnchor,
@@ -22,6 +23,7 @@ import {
 	startGuardedHistory,
 	startNavigator,
 	drainNavigators,
+	hideNavigation,
 	safeClick,
 	setHash,
 	settleHash,
@@ -777,7 +779,7 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/b')
 		})
 
-		it('leaves the hash for the consumer to reconcile in hash mode on a vetoed fragment link the navigator did not write', async () => {
+		it('moves the hash back in hash mode on a vetoed fragment link the navigator did not write', async () => {
 			await setHash('#/a')
 			const navigator = startNavigator(navigators, GUARD_ROUTES, {
 				guard: (to) => to.path !== '/b',
@@ -788,9 +790,10 @@ describe('Navigator', () => {
 				const arrived = waitForHistory('hashchange')
 				anchor.click()
 				await arrived
-				// A traversal lands in a later task, so the case waits long enough for a restore to land.
-				await waitForDelay(100)
-				expect(window.location.hash).toBe('#/b')
+				await waitForCondition(
+					'the vetoed link returns to #/a',
+					() => window.location.hash === '#/a',
+				)
 				expect(navigator.active?.path).toBe('/a')
 			} finally {
 				anchor.remove()
@@ -935,7 +938,7 @@ describe('Navigator', () => {
 			expect(signal?.aborted).toBe(true)
 		})
 
-		it('clears a restore that never lands on a push in history mode', async () => {
+		it('keeps a pending navigate on a traversal back to the entry a waiting navigate pushed in history mode', async () => {
 			const verdict = Promise.withResolvers<boolean>()
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([
@@ -948,10 +951,11 @@ describe('Navigator', () => {
 			window.history.back()
 			await arrived
 			navigator.navigate('/d')
-			// A traversal lands in a later task, so the case waits long enough for the restore to land.
-			await waitForDelay(100)
-			expect(window.location.pathname).toBe('/d')
-			expect(window.history.state).toMatchObject({ index: 2 })
+			await waitForCondition(
+				'the waiting navigate pushes /d',
+				() => window.location.pathname === '/d',
+			)
+			expect(window.history.state).toMatchObject({ index: 3 })
 			window.history.pushState(null, '', `${window.location.pathname}#app`)
 			navigator.navigate('/a')
 			const landed = waitForHistory('popstate')
@@ -960,12 +964,12 @@ describe('Navigator', () => {
 			verdict.resolve(true)
 			await waitForDelay()
 			expect(scripted.recorder.calls.filter(([path]) => path === '/a').at(-1)?.[1].aborted).toBe(
-				true,
+				false,
 			)
-			expect(navigator.active?.path).toBe('/d')
+			expect(navigator.active?.path).toBe('/a')
 		})
 
-		it('cancels a pending navigate on a traversal back to the active entry in history mode with no refused restore before it', async () => {
+		it('keeps a pending navigate on a traversal back to the active entry in history mode with no refused restore before it', async () => {
 			const verdict = Promise.withResolvers<boolean>()
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([['/a 1', verdict.promise]]),
@@ -982,12 +986,12 @@ describe('Navigator', () => {
 			verdict.resolve(true)
 			await waitForDelay()
 			expect(scripted.recorder.calls.filter(([path]) => path === '/a').at(-1)?.[1].aborted).toBe(
-				true,
+				false,
 			)
-			expect(navigator.active?.path).toBe('/d')
+			expect(navigator.active?.path).toBe('/a')
 		})
 
-		it('clears a restore on stop when it lands while the navigator is stopped in history mode', async () => {
+		it('keeps a pending navigate on a traversal back to the active entry after a restore landed while stopped in history mode', async () => {
 			const verdict = Promise.withResolvers<boolean>()
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([
@@ -1013,12 +1017,12 @@ describe('Navigator', () => {
 			verdict.resolve(true)
 			await waitForDelay()
 			expect(scripted.recorder.calls.filter(([path]) => path === '/a').at(-1)?.[1].aborted).toBe(
-				true,
+				false,
 			)
-			expect(navigator.active?.path).toBe('/c')
+			expect(navigator.active?.path).toBe('/a')
 		})
 
-		it('cancels a pending navigate on a traversal back to the active entry in history mode with no refused restore before a restart', async () => {
+		it('keeps a pending navigate on a traversal back to the active entry in history mode with no refused restore before a restart', async () => {
 			const verdict = Promise.withResolvers<boolean>()
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([['/a 1', verdict.promise]]),
@@ -1035,10 +1039,658 @@ describe('Navigator', () => {
 			verdict.resolve(true)
 			await waitForDelay()
 			expect(scripted.recorder.calls.filter(([path]) => path === '/a').at(-1)?.[1].aborted).toBe(
-				true,
+				false,
 			)
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('ends on the allowed entry when three Back presses in one task are refused, allowed, and refused in history mode', async () => {
+			const seen: string[] = []
+			const blocked = new Set<string>()
+			const navigator = await startGuardedHistory(
+				navigators,
+				(to) => {
+					seen.push(to.path)
+					return !blocked.has(to.path)
+				},
+				['/b', '/c', '/d'],
+			)
+			blocked.add('/a').add('/c')
+			seen.length = 0
+			window.history.back()
+			window.history.back()
+			window.history.back()
+			// Every landing has to run before the guard calls are complete, and none ends the last one.
+			await waitForDelay(250)
+			expect(seen).toEqual(['/c', '/b', '/a'])
+			expect(window.location.pathname).toBe('/b')
+			expect(navigator.active?.path).toBe('/b')
+		})
+
+		it('settles on the active entry after two Back presses in one task when the guard refuses every landing in history mode', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await startGuardedHistory(
+				navigators,
+				(to) => {
+					seen.push(to.path)
+					return !blocked.has(to.path)
+				},
+				['/b', '/c', '/d', '/e'],
+			)
+			const returned = waitForHistory('popstate')
+			window.history.go(-2)
+			await returned
+			await waitForDelay()
+			expect(navigator.active?.path).toBe('/c')
+			for (const { path } of GUARD_ROUTES) blocked.add(path)
+			window.history.back()
+			window.history.back()
+			// A traversal lands in a later task, so the case waits long enough for every restore to land.
+			await waitForDelay(250)
+			expect(seen.slice(-2)).toEqual(['/b', '/a'])
+			expect(window.location.pathname).toBe('/c')
 			expect(navigator.active?.path).toBe('/c')
 		})
+
+		it('asks the guard for another entry an arrival reaches while a restore is under way in history mode', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			await startGuardedHistory(navigators, (to) => {
+				seen.push(to.path)
+				return !blocked.has(to.path)
+			})
+			blocked.add('/b')
+			window.history.back()
+			window.history.back()
+			// A traversal lands in a later task, so the case waits long enough for both to land.
+			await waitForDelay(250)
+			expect(seen.slice(0, 5)).toEqual(['/a', '/b', '/c', '/b', '/a'])
+		})
+
+		it('restores the active location after a navigate to the hash a restore lands on in hash mode', async () => {
+			await setHash('#/a')
+			const blocked = new Set<string>()
+			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+				guard: (to) => !blocked.has(to.path),
+			})
+			await waitForDelay()
+			for (const path of ['/b', '/c']) {
+				navigator.navigate(path)
+				await waitForDelay()
+			}
+			const returned = waitForHistory('hashchange')
+			window.history.go(-2)
+			await returned
+			await waitForDelay()
+			expect(navigator.active?.path).toBe('/a')
+			blocked.add('/b').add('/c')
+			const refused = waitForHistory('hashchange')
+			window.history.go(2)
+			await refused
+			navigator.navigate('/a')
+			// The landing fires no `hashchange`, so the case waits long enough for it.
+			await waitForDelay(250)
+			const landed = waitForHistory('hashchange')
+			window.history.forward()
+			await landed
+			await waitForCondition(
+				'the vetoed Forward returns to #/a',
+				() => window.location.hash === '#/a',
+			)
+			expect(navigator.active?.path).toBe('/a')
+		})
+	})
+
+	// No event ends the last traversal of a case, so a case that proves a count or an absence waits 250 ms.
+	describe.for(GUARDED_MODES)('a restore by entry key in $mode mode', ({ event, start, read }) => {
+		it('ends on the active entry after two refused Back presses in one task', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await start(
+				navigators,
+				(to) => {
+					seen.push(to.path)
+					return !blocked.has(to.path)
+				},
+				['/b', '/c', '/d', '/e'],
+			)
+			const returned = waitForHistory(event)
+			window.history.go(-2)
+			await returned
+			await waitForDelay()
+			blocked.add('/a').add('/b')
+			seen.length = 0
+			window.history.back()
+			window.history.back()
+			await waitForDelay(250)
+			// Both traversals can commit before the first `hashchange` runs, which leaves `/b` unread.
+			expect(seen.filter((path) => path !== '/b')).toEqual(['/a'])
+			expect(seen.length).toBeLessThanOrEqual(2)
+			expect(read()).toBe('/c')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('ends on the allowed entry after a refused Back press and an allowed one in one task', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return !blocked.has(to.path)
+			})
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			navigator.emitter.on('navigate', recorder.handler)
+			blocked.add('/b')
+			seen.length = 0
+			window.history.back()
+			window.history.back()
+			await waitForDelay(250)
+			expect(read()).toBe('/a')
+			expect(navigator.active?.path).toBe('/a')
+			expect(seen.filter((path) => path !== '/b')).toEqual(['/a'])
+			expect(seen.length).toBeLessThanOrEqual(2)
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/a'])
+		})
+
+		it('resolves an entry one time when a second event reads it before its verdict', async () => {
+			const verdict = Promise.withResolvers<boolean>()
+			const scripted = createScriptedGuard(
+				new Map<string, boolean | Promise<boolean>>([['/b 1', verdict.promise]]),
+			)
+			const navigator = await start(navigators, scripted.guard)
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			navigator.emitter.on('navigate', recorder.handler)
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			window.dispatchEvent(new Event(event))
+			verdict.resolve(true)
+			await waitForDelay(250)
+			expect(scripted.recorder.calls.map(([path]) => path)).toEqual(['/a', '/b', '/c', '/b'])
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/b'])
+			expect(navigator.active?.path).toBe('/b')
+		})
+
+		it('asks the guard one time and emits one event for a navigate between a traversal and its event', async () => {
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return true
+			})
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			navigator.emitter.on('navigate', recorder.handler)
+			seen.length = 0
+			// A traversal fires `currententrychange` as it commits, before `popstate` and `hashchange`.
+			window.navigation.addEventListener(
+				'currententrychange',
+				() => {
+					navigator.navigate('/d')
+				},
+				{ once: true },
+			)
+			window.history.back()
+			await waitForDelay(250)
+			expect(seen).toEqual(['/d'])
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/d'])
+			expect(read()).toBe('/d')
+			expect(navigator.active?.path).toBe('/d')
+		})
+
+		it('keeps a waiting navigate when a second event reads the refused entry', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return !blocked.has(to.path)
+			})
+			blocked.add('/b')
+			seen.length = 0
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			navigator.navigate('/d')
+			window.dispatchEvent(new Event(event))
+			await waitForDelay(250)
+			expect(seen).toEqual(['/b', '/d'])
+			expect(read()).toBe('/d')
+			expect(navigator.active?.path).toBe('/d')
+		})
+
+		it('moves to an entry whose verdict allows it after the restore landed', async () => {
+			const verdict = Promise.withResolvers<boolean>()
+			const scripted = createScriptedGuard(
+				new Map<string, boolean | Promise<boolean>>([
+					['/b 1', false],
+					['/a 1', verdict.promise],
+				]),
+			)
+			const navigator = await start(navigators, scripted.guard)
+			window.history.back()
+			window.history.back()
+			await waitForDelay(250)
+			expect(read()).toBe('/c')
+			verdict.resolve(true)
+			await waitForCondition('the allowed entry is restored', () => read() === '/a')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it.for([
+			{ direction: 'backward', first: -2, refused: 2, landing: '/a', veto: '/c', index: 1 },
+			{ direction: 'forward', first: -1, refused: -1, landing: '/b', veto: '/a', index: 2 },
+		])(
+			'commits one entry and emits one event for a navigate during a $direction restore',
+			async ({ first, refused, landing, veto, index }) => {
+				const blocked = new Set<string>()
+				const seen: string[] = []
+				const navigator = await start(navigators, (to) => {
+					seen.push(`${to.path} at ${read()}`)
+					return !blocked.has(to.path)
+				})
+				const returned = waitForHistory(event)
+				window.history.go(first)
+				await returned
+				await waitForDelay()
+				expect(navigator.active?.path).toBe(landing)
+				const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+				navigator.emitter.on('navigate', recorder.handler)
+				blocked.add(veto)
+				const arrived = waitForHistory(event)
+				window.history.go(refused)
+				await arrived
+				seen.length = 0
+				navigator.navigate('/d')
+				await waitForDelay(250)
+				expect(seen).toEqual([`/d at ${landing}`])
+				expect(read()).toBe('/d')
+				expect(navigator.active?.path).toBe('/d')
+				expect(window.history.state).toMatchObject({ index })
+				expect(recorder.calls.map(([match]) => match.path)).toEqual(['/d'])
+			},
+		)
+
+		it('restores after a refused navigate made during a restore', async () => {
+			const blocked = new Set<string>()
+			const navigator = await start(navigators, (to) => !blocked.has(to.path))
+			blocked.add('/b').add('/d')
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			navigator.navigate('/d')
+			await waitForCondition('the active entry is restored', () => read() === '/c')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('drops a waiting navigate on stop during a restore, and a later start reads the location', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return !blocked.has(to.path)
+			})
+			blocked.add('/b')
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			seen.length = 0
+			navigator.navigate('/d')
+			navigator.stop()
+			await waitForDelay(250)
+			expect(seen).toEqual([])
+			expect(read()).toBe('/c')
+			window.history.go(-2)
+			await waitForDelay(250)
+			expect(seen).toEqual([])
+			navigator.start()
+			await waitForDelay()
+			expect(seen).toEqual(['/a'])
+			expect(read()).toBe('/a')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it.for([
+			{ direction: 'backward', first: -2, refused: 2, veto: '/c', index: 1 },
+			{ direction: 'forward', first: -1, refused: -1, veto: '/a', index: 2 },
+		])(
+			'commits a navigate made after stop during a $direction restore on the entry the restore lands on',
+			async ({ first, refused, veto, index }) => {
+				const blocked = new Set<string>()
+				const navigator = await start(navigators, (to) => !blocked.has(to.path))
+				const returned = waitForHistory(event)
+				window.history.go(first)
+				await returned
+				await waitForDelay()
+				blocked.add(veto)
+				const arrived = waitForHistory(event)
+				window.history.go(refused)
+				await arrived
+				navigator.stop()
+				navigator.navigate('/d')
+				await waitForDelay(250)
+				expect(read()).toBe('/d')
+				expect(window.history.state).toMatchObject({ index })
+				expect(navigator.active?.path).toBe('/d')
+			},
+		)
+
+		it('resolves the entry a backward restore lands on one time after stop and start during it', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return !blocked.has(to.path)
+			})
+			const returned = waitForHistory(event)
+			window.history.go(-2)
+			await returned
+			await waitForDelay()
+			blocked.add('/c')
+			const arrived = waitForHistory(event)
+			window.history.go(2)
+			await arrived
+			blocked.clear()
+			seen.length = 0
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			navigator.emitter.on('navigate', recorder.handler)
+			navigator.stop()
+			navigator.start()
+			await waitForDelay(250)
+			expect(seen).toEqual(['/a'])
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/a'])
+			expect(read()).toBe('/a')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('keeps an entry a navigate listener pushes on an arrival where no guard is set', async () => {
+			settleHistory(event === 'popstate' ? '/a' : '#/a')
+			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+				history: event === 'popstate',
+			})
+			navigator.navigate('/b')
+			navigator.navigate('/c')
+			navigator.emitter.on('navigate', (match) => {
+				if (match.path !== '/b') return
+				window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			})
+			window.history.back()
+			await waitForDelay(250)
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/b')
+		})
+
+		it('keeps an entry a navigate listener pushes on the first start where no guard is set', async () => {
+			settleHistory(event === 'popstate' ? '/a' : '#/a')
+			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+				history: event === 'popstate',
+				on: {
+					navigate: () => {
+						window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+					},
+				},
+			})
+			await waitForDelay(250)
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('keeps an entry a consumer pushed while a landing awaits a verdict that allows it', async () => {
+			const verdict = Promise.withResolvers<boolean>()
+			const scripted = createScriptedGuard(
+				new Map<string, boolean | Promise<boolean>>([['/b 1', verdict.promise]]),
+			)
+			const navigator = await start(navigators, scripted.guard)
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			verdict.resolve(true)
+			await waitForDelay(250)
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/b')
+		})
+
+		it('restores off a refused entry a traversal returns to without asking the guard again', async () => {
+			const verdict = Promise.withResolvers<boolean>()
+			const scripted = createScriptedGuard(
+				new Map<string, boolean | Promise<boolean>>([['/c 1', verdict.promise]]),
+			)
+			const navigator = await start(navigators, scripted.guard)
+			const returned = waitForHistory(event)
+			window.history.go(-2)
+			await returned
+			await waitForDelay()
+			const arrived = waitForHistory(event)
+			window.history.go(2)
+			await arrived
+			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			verdict.resolve(false)
+			await waitForDelay()
+			expect(read()).toBe('/e')
+			window.history.back()
+			await waitForCondition('the active entry is restored', () => read() === '/a')
+			await waitForDelay()
+			expect(scripted.recorder.calls.filter(([path]) => path === '/c')).toHaveLength(2)
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('runs the navigate that waited for a restore a consumer push ends', async () => {
+			const scripted = createScriptedGuard(new Map([['/b 1', false]]))
+			const navigator = await start(navigators, scripted.guard)
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			navigator.navigate('/d')
+			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			await waitForCondition('the waiting navigate commits', () => read() === '/d')
+			expect(navigator.active?.path).toBe('/d')
+			expect(window.history.state).toBeNull()
+		})
+
+		it('leaves an entry a consumer pushed during a backward restore', async () => {
+			const navigator = await start(
+				navigators,
+				createScriptedGuard(new Map([['/c 1', false]])).guard,
+			)
+			const returned = waitForHistory(event)
+			window.history.go(-2)
+			await returned
+			await waitForDelay()
+			const arrived = waitForHistory(event)
+			window.history.go(2)
+			await arrived
+			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			await waitForCondition('the restore lands', () => read() === '/a')
+			expect(navigator.active?.path).toBe('/a')
+		})
+
+		it('moves off a refused entry the navigator did not write', async () => {
+			const navigator = await start(navigators, (to) => to.path !== '/d')
+			const target = event === 'hashchange' ? '#/d' : '/d'
+			window.history.pushState(null, '', target)
+			window.dispatchEvent(new Event(event))
+			await waitForCondition('the active entry is restored', () => read() === '/c')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('leaves an entry a consumer pushed after a refused navigate', async () => {
+			const navigator = await start(navigators, (to) => to.path !== '/d')
+			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			navigator.navigate('/d')
+			await waitForDelay(250)
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('leaves an entry a consumer pushed while a navigate on the active entry awaits its verdict', async () => {
+			const verdict = Promise.withResolvers<boolean>()
+			const scripted = createScriptedGuard(
+				new Map<string, boolean | Promise<boolean>>([
+					['/c 1', new Promise<boolean>(() => {})],
+					['/d 0', verdict.promise],
+				]),
+			)
+			const navigator = await start(navigators, scripted.guard)
+			navigator.stop()
+			navigator.start()
+			navigator.navigate('/d')
+			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+			verdict.resolve(false)
+			await waitForDelay(250)
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('restores after a refused navigate supersedes the verdict of a landing', async () => {
+			const verdict = Promise.withResolvers<boolean>()
+			const scripted = createScriptedGuard(
+				new Map<string, boolean | Promise<boolean>>([
+					['/b 1', verdict.promise],
+					['/d 0', false],
+				]),
+			)
+			const navigator = await start(navigators, scripted.guard)
+			const arrived = waitForHistory(event)
+			window.history.back()
+			await arrived
+			navigator.navigate('/d')
+			await waitForCondition('the active entry is restored', () => read() === '/c')
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('resolves nothing for a URL replaced on the active entry', async () => {
+			const navigator = await start(navigators, () => true)
+			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+			navigator.emitter.on('navigate', recorder.handler)
+			const target = event === 'hashchange' ? '#/e' : '/e'
+			window.history.replaceState(window.history.state, '', target)
+			window.dispatchEvent(new Event(event))
+			await waitForDelay()
+			expect(read()).toBe('/e')
+			expect(recorder.calls).toEqual([])
+			expect(navigator.active?.path).toBe('/c')
+		})
+
+		it('stops after one further restore when the active entry is gone', async () => {
+			const blocked = new Set<string>()
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return !blocked.has(to.path)
+			})
+			for (const path of ['/b', '/a']) {
+				window.history.back()
+				await waitForCondition('the landing commits', () => navigator.active?.path === path)
+			}
+			navigator.stop()
+			const returned = waitForHistory(event)
+			window.history.forward()
+			await returned
+			navigator.start()
+			await waitForDelay()
+			expect(navigator.active?.path).toBe('/b')
+			navigator.stop()
+			const left = waitForHistory(event)
+			window.history.back()
+			await left
+			window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
+			blocked.add('/d')
+			seen.length = 0
+			navigator.start()
+			await waitForDelay(250)
+			expect(seen).toEqual(['/d'])
+			expect(read()).toBe('/d')
+			expect(navigator.active?.path).toBe('/b')
+			navigator.navigate('/e')
+			await waitForDelay()
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/e')
+		})
+
+		it('keeps a second entry a consumer pushes as the restore from the first one commits', async () => {
+			const seen: string[] = []
+			const navigator = await start(navigators, (to) => {
+				seen.push(to.path)
+				return to.path !== '/d'
+			})
+			seen.length = 0
+			window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
+			window.navigation.addEventListener(
+				'currententrychange',
+				() => {
+					window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+				},
+				{ once: true },
+			)
+			window.dispatchEvent(new Event(event))
+			await waitForCondition('the second entry is active', () => navigator.active?.path === '/e')
+			await waitForDelay(250)
+			expect(seen).toEqual(['/d', '/e'])
+			expect(read()).toBe('/e')
+			expect(navigator.active?.path).toBe('/e')
+		})
+
+		it('restores through history.go where window.navigation is absent', async () => {
+			const show = hideNavigation()
+			try {
+				const blocked = new Set<string>()
+				const seen: string[] = []
+				const navigator = await start(navigators, (to) => {
+					seen.push(to.path)
+					return !blocked.has(to.path)
+				})
+				blocked.add('/a').add('/d')
+				seen.length = 0
+				window.history.go(-2)
+				await waitForDelay(250)
+				expect(seen).toEqual(['/a'])
+				expect(read()).toBe('/c')
+				expect(navigator.active?.path).toBe('/c')
+				window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
+				window.dispatchEvent(new Event(event))
+				await waitForDelay(250)
+				expect(read()).toBe('/d')
+				expect(navigator.active?.path).toBe('/c')
+			} finally {
+				show()
+			}
+		})
+
+		it.for([
+			{ presses: 'two Back presses', offsets: [-1, -1] },
+			{ presses: 'two Back presses and a Forward press', offsets: [-1, -1, 1] },
+		])(
+			'rests on the active entry after $presses are refused in one task where window.navigation is absent',
+			async ({ offsets }) => {
+				const show = hideNavigation()
+				try {
+					const blocked = new Set<string>()
+					const seen: string[] = []
+					const navigator = await start(
+						navigators,
+						(to) => {
+							seen.push(to.path)
+							return !blocked.has(to.path)
+						},
+						['/b', '/c', '/d', '/e'],
+					)
+					const returned = waitForHistory(event)
+					window.history.go(-2)
+					await returned
+					await waitForDelay()
+					expect(navigator.active?.path).toBe('/c')
+					for (const { path } of GUARD_ROUTES) blocked.add(path)
+					seen.length = 0
+					for (const offset of offsets) window.history.go(offset)
+					await waitForDelay(250)
+					// A second `go` issued while one is outstanding walks past `/c`; coalesced `hashchange`
+					// events can ask for `/c` again.
+					expect(seen.filter((path) => path === '/d' || path === '/e')).toEqual([])
+					expect(read()).toBe('/c')
+					expect(navigator.active?.path).toBe('/c')
+				} finally {
+					show()
+				}
+			},
+		)
 	})
 
 	// A restart is `destroy` on one navigator and a start of the next on the same history entry, the
@@ -1079,7 +1731,7 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/a')
 		})
 
-		it('resolves a landing that follows a traversal between two entries with one hash', async () => {
+		it('resolves nothing on a return to the active entry after a traversal between two entries with one hash', async () => {
 			await setHash('#/b')
 			const first = startNavigator(navigators, GUARD_ROUTES)
 			const anchor = createAnchor('#/a')
@@ -1102,10 +1754,10 @@ describe('Navigator', () => {
 			window.history.forward()
 			await landed
 			expect(window.location.hash).toBe('#/b')
-			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/b', '/b'])
+			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/b'])
 		})
 
-		it('resolves again on a landing on the active entry when no restore is under way', async () => {
+		it('resolves nothing on a landing on the active entry when no restore is under way', async () => {
 			settleHistory('/a')
 			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
 			navigator.navigate('/b')
@@ -1115,11 +1767,11 @@ describe('Navigator', () => {
 			const landed = waitForHistory('popstate')
 			window.history.back()
 			await landed
-			expect(recorder.calls.map(([match]) => match.path)).toEqual(['/b'])
+			expect(recorder.calls).toEqual([])
 			expect(navigator.active?.path).toBe('/b')
 		})
 
-		it('leaves the location where a vetoed Back put it when another start wrote the entry', async () => {
+		it('moves the location back on a vetoed Back when another start wrote the entry', async () => {
 			settleHistory('/a')
 			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
 			first.navigate('/b')
@@ -1133,9 +1785,10 @@ describe('Navigator', () => {
 			const landed = waitForHistory('popstate')
 			window.history.back()
 			await landed
-			// A traversal lands in a later task, so the case waits long enough for a restore to land.
-			await waitForDelay(100)
-			expect(window.location.pathname).toBe('/b')
+			await waitForCondition(
+				'the vetoed traversal returns to /c',
+				() => window.location.pathname === '/c',
+			)
 			expect(navigator.active?.path).toBe('/c')
 		})
 
@@ -1218,6 +1871,25 @@ describe('Navigator', () => {
 			expect(delivered).toEqual(['/b', '/c'])
 			expect(navigator.active?.path).toBe('/c')
 			expect(window.location.pathname).toBe('/c')
+		})
+
+		it('throws at the call for a path on another origin in history mode', async () => {
+			settleHistory('/a')
+			const navigator = createNavigator<PageMeta>({ routes: GUARD_ROUTES, history: true })
+			navigators.push(navigator)
+			const thrown: unknown[] = []
+			navigator.emitter.on('navigate', () => {
+				try {
+					navigator.navigate('//elsewhere.example/b')
+				} catch (error) {
+					thrown.push(error)
+				}
+			})
+			navigator.navigate('/b')
+			await waitForDelay()
+			expect(thrown).toEqual([expect.any(ContractError)])
+			expect(navigator.active?.path).toBe('/b')
+			expect(window.location.pathname).toBe('/b')
 		})
 	})
 

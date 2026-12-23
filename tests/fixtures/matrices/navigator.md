@@ -7,9 +7,14 @@ How does the browser `Navigator` transition across start, stop, guarded navigati
 - Every condition cell is checked against the evaluated subject; a blank cell matches any value.
 - `from` and `to` name the lifecycle state of a `Navigator` instance; `destroyed` is terminal.
 - `guard`, `match`, `source`, and `indexed` constrain navigation, arrival, and verdict transitions; blank cells apply across all values of that axis.
-- `indexed` means the landed entry holds an index in the series of the active entry; `unindexed` covers an entry of another series and an entry the navigator did not write.
-- `arrival` covers a landing on the active entry too, and it resolves by the `listening` and `guarding` rows. From `restoring`, `arrival` is the landing of the restore; an arrival at another entry there resolves by the `listening` rows.
-- Stated limit in hash mode: a traversal between two entries with one hash fires no `hashchange`, so it is no `arrival`. A restore between two such entries reports no landing, and `restoring` lasts until the next arrival, push, or stop.
+- `indexed` means a restore can leave the landed entry: with `window.navigation`, every entry except the active one; without it, an entry with an index in the series of the active entry. `unindexed` covers every other landing.
+- `arrival` is an event at an entry the navigator did not last resolve, push, or restore. With `window.navigation`, any other event resolves nothing. From `restoring`, `arrival` is the landing of the restore; an arrival at another entry there resolves by the `listening` rows, and one the guard allows starts one further restore, to that entry, after the landing.
+- A `navigate` from `restoring` runs by the `listening` rows after the restore ends.
+- `stop` from `restoring` leaves the traversal in flight. A `start` or a `navigate` made before it ends runs by the `idle` rows after it ends.
+- `navigator-29` and `navigator-30` describe a location on the active entry. An allow after the restore landed, and a refused `navigate` that superseded the verdict of a landing, each start a restore as `navigator-32` does.
+- Stated limit in hash mode: a traversal between two entries with one hash fires no `hashchange`, so it is no `arrival`.
+- Stated limit: a native link can remove the active entry from the history. A restore toward it then moves nothing, and the state returns to `listening` after one further restore.
+- Stated limit without `window.navigation`: a `navigate` does not wait for a restore, and a restore that lands after a push or a `stop` is an `arrival` of its own.
 - Every row concludes `to`, `committed`, and `restored` as single positive scalars; `holds` rules apply to both `today` and `ruled`.
 
 ## Axes
@@ -24,7 +29,7 @@ How does the browser `Navigator` transition across start, stop, guarded navigati
 | indexed   | condition | `NAVIGATOR_INDEXED` (`indexed`, `unindexed`)                                                                           |
 | to        | outcome   | Next lifecycle state in `NAVIGATOR_STATES`                                                                             |
 | committed | outcome   | Whether `active` updated and `navigate` emitted (`committed`, `unchanged`)                                             |
-| restored  | outcome   | Whether `history.go` started a restore to the active entry (`restored`, `stayed`)                                      |
+| restored  | outcome   | Whether a restore to the active entry started (`restored`, `stayed`)                                                   |
 
 ## Start and stop lifecycle
 
@@ -44,14 +49,15 @@ How does the browser `Navigator` transition across start, stop, guarded navigati
 
 ## Programmatic navigate
 
-| id           | from                               | event    | guard     | match | source | indexed | to            | committed | restored | why                                                                       | state | today |
-| ------------ | ---------------------------------- | -------- | --------- | ----- | ------ | ------- | ------------- | --------- | -------- | ------------------------------------------------------------------------- | ----- | ----- |
-| navigator-12 | idle \| idle-guarding              | navigate | unguarded | hit   |        |         | idle          | committed | stayed   | Navigating unstarted without a guard on a hit commits and stays idle.     | holds |       |
-| navigator-13 | idle \| idle-guarding              | navigate |           | miss  |        |         | idle          | unchanged | stayed   | Navigating unstarted on a miss clears active and stays idle.              | holds |       |
-| navigator-14 | idle \| idle-guarding              | navigate | async     | hit   |        |         | idle-guarding | unchanged | stayed   | Navigating unstarted with an async guard on a hit enters idle-guarding.   | holds |       |
-| navigator-15 | listening \| guarding \| restoring | navigate | unguarded | hit   |        |         | listening     | committed | stayed   | Navigating started without a guard on a hit commits and listens.          | holds |       |
-| navigator-16 | listening \| guarding \| restoring | navigate |           | miss  |        |         | listening     | unchanged | stayed   | Navigating started on a miss clears active and listens.                   | holds |       |
-| navigator-17 | listening \| guarding \| restoring | navigate | async     | hit   |        |         | guarding      | unchanged | stayed   | Navigating started with an async guard on a hit supersedes into guarding. | holds |       |
+| id           | from                  | event    | guard     | match | source | indexed | to            | committed | restored | why                                                                       | state | today |
+| ------------ | --------------------- | -------- | --------- | ----- | ------ | ------- | ------------- | --------- | -------- | ------------------------------------------------------------------------- | ----- | ----- |
+| navigator-12 | idle \| idle-guarding | navigate | unguarded | hit   |        |         | idle          | committed | stayed   | Navigating unstarted without a guard on a hit commits and stays idle.     | holds |       |
+| navigator-13 | idle \| idle-guarding | navigate |           | miss  |        |         | idle          | unchanged | stayed   | Navigating unstarted on a miss clears active and stays idle.              | holds |       |
+| navigator-14 | idle \| idle-guarding | navigate | async     | hit   |        |         | idle-guarding | unchanged | stayed   | Navigating unstarted with an async guard on a hit enters idle-guarding.   | holds |       |
+| navigator-15 | listening \| guarding | navigate | unguarded | hit   |        |         | listening     | committed | stayed   | Navigating started without a guard on a hit commits and listens.          | holds |       |
+| navigator-16 | listening \| guarding | navigate |           | miss  |        |         | listening     | unchanged | stayed   | Navigating started on a miss clears active and listens.                   | holds |       |
+| navigator-17 | listening \| guarding | navigate | async     | hit   |        |         | guarding      | unchanged | stayed   | Navigating started with an async guard on a hit supersedes into guarding. | holds |       |
+| navigator-33 | restoring             | navigate |           |       |        |         | restoring     | unchanged | stayed   | Navigating while restoring waits for the restore to end.                  | holds |       |
 
 ## Browser arrival
 
@@ -70,7 +76,7 @@ How does the browser `Navigator` transition across start, stop, guarded navigati
 | ------------ | ------------- | -------------------------------------------- | ----- | ----- | ------- | --------- | --------- | --------- | -------- | ----------------------------------------------------------------------- | ----- | ----- |
 | navigator-24 | idle          | verdict-allow \| verdict-veto \| guard-throw |       |       |         |           | idle      | unchanged | stayed   | Verdicts while idle have no pending guard to resolve.                   | holds |       |
 | navigator-25 | listening     | verdict-allow \| verdict-veto \| guard-throw |       |       |         |           | listening | unchanged | stayed   | Verdicts while listening have no pending guard to resolve.              | holds |       |
-| navigator-26 | restoring     | verdict-allow \| verdict-veto \| guard-throw |       |       |         |           | restoring | unchanged | stayed   | Verdicts while restoring have no pending guard to resolve.              | holds |       |
+| navigator-26 | restoring     | verdict-allow \| verdict-veto \| guard-throw |       |       |         |           | restoring | unchanged | stayed   | Verdicts while restoring need a guard another arrival asked.            | holds |       |
 | navigator-27 | idle-guarding | verdict-allow                                |       |       |         |           | idle      | committed | stayed   | Allowing an unstarted pending guard commits and returns to idle.        | holds |       |
 | navigator-28 | idle-guarding | verdict-veto \| guard-throw                  |       |       |         |           | idle      | unchanged | stayed   | Vetoing or throwing an unstarted guard discards it and returns to idle. | holds |       |
 | navigator-29 | guarding      | verdict-allow                                |       |       |         |           | listening | committed | stayed   | Allowing a started pending guard commits and returns to listening.      | holds |       |

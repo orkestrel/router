@@ -218,6 +218,7 @@ export const GUARD_ROUTES: readonly PageRoute[] = Object.freeze([
 	{ path: '/b', meta: { page: 'b' } },
 	{ path: '/c', meta: { page: 'c' } },
 	{ path: '/d', meta: { page: 'd' } },
+	{ path: '/e', meta: { page: 'e' } },
 ])
 
 /** Describes a base whose text the browser encodes in `location.pathname`. */
@@ -297,25 +298,87 @@ export function createScriptedGuard(
 }
 
 /**
- * Starts a guarded history-mode navigator at `/a` and navigates it to `/b` and then `/c`, so the
- * entries `/a`, `/b`, and `/c` carry the indexes 0, 1, and 2 and `active` is `/c`.
+ * Starts a guarded history-mode navigator at `/a` and navigates it along the paths, so `/a` carries
+ * the index 0, each path the next index, and `active` is the last path.
  *
  * @param navigators - The tracked navigators the new one joins
  * @param guard - The guard the navigator asks
+ * @param paths - The paths to navigate after `/a`, in order (default `/b`, then `/c`)
  * @returns The started navigator
  */
 export async function startGuardedHistory(
 	navigators: Array<NavigatorInterface<PageMeta>>,
 	guard: NonNullable<NavigatorOptions<PageMeta>['guard']>,
+	paths: readonly string[] = ['/b', '/c'],
 ): Promise<NavigatorInterface<PageMeta>> {
 	settleHistory('/a')
 	const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true, guard })
 	await waitForDelay()
-	navigator.navigate('/b')
-	await waitForDelay()
-	navigator.navigate('/c')
-	await waitForDelay()
+	for (const path of paths) {
+		navigator.navigate(path)
+		await waitForDelay()
+	}
 	return navigator
+}
+
+/**
+ * Starts a guarded hash-mode navigator at `#/a` and navigates it along the paths.
+ *
+ * @param navigators - The tracked navigators the new one joins
+ * @param guard - The guard the navigator asks
+ * @param paths - The paths to navigate after `/a`, in order (default `/b`, then `/c`)
+ * @returns The started navigator
+ */
+export async function startGuardedHash(
+	navigators: Array<NavigatorInterface<PageMeta>>,
+	guard: NonNullable<NavigatorOptions<PageMeta>['guard']>,
+	paths: readonly string[] = ['/b', '/c'],
+): Promise<NavigatorInterface<PageMeta>> {
+	await setHash('#/a')
+	const navigator = startNavigator(navigators, GUARD_ROUTES, { guard })
+	await waitForDelay()
+	for (const path of paths) {
+		navigator.navigate(path)
+		await waitForDelay()
+	}
+	return navigator
+}
+
+/** Represents one location mode the restore cases run in. */
+export interface GuardedMode {
+	readonly mode: 'history' | 'hash'
+	readonly event: 'popstate' | 'hashchange'
+	readonly start: typeof startGuardedHistory
+	readonly read: () => string
+}
+
+/** Lists the location modes the restore cases run in. */
+export const GUARDED_MODES: readonly GuardedMode[] = Object.freeze([
+	{
+		mode: 'history',
+		event: 'popstate',
+		start: startGuardedHistory,
+		read: () => window.location.pathname,
+	},
+	{
+		mode: 'hash',
+		event: 'hashchange',
+		start: startGuardedHash,
+		read: () => window.location.hash.slice(1),
+	},
+])
+
+/**
+ * Hides `window.navigation`, the state of a browser without the Navigation API.
+ *
+ * @returns A function that shows it again
+ */
+export function hideNavigation(): () => void {
+	const descriptor = Object.getOwnPropertyDescriptor(window, 'navigation')
+	Object.defineProperty(window, 'navigation', { configurable: true, value: undefined })
+	return () => {
+		if (descriptor !== undefined) Object.defineProperty(window, 'navigation', descriptor)
+	}
 }
 
 /**
@@ -509,13 +572,12 @@ export class NavigatorScenarioHarness {
 			await waitForDelay()
 			this.#guardMode = 'async'
 			const arrived = waitForHistory('popstate')
-			if (this.#indexed === 'unindexed') {
-				window.history.replaceState(null, '', '/c')
-				window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
-			} else {
-				window.history.back()
-			}
+			window.history.back()
 			await arrived
+			if (this.#indexed === 'indexed') return
+			const returned = waitForHistory('popstate')
+			window.history.forward()
+			await returned
 			return
 		}
 		this.#guardMode = 'async'
@@ -594,7 +656,15 @@ export class NavigatorScenarioHarness {
 		}
 		const before = this.#events.count
 		this.#pending = undefined
-		this.#restoring = false
+		if (this.#restoring) {
+			navigator.navigate(match === 'hit' ? '/c' : '/missing')
+			this.#restoring = this.#pending === undefined
+			return {
+				to: this.readState(),
+				committed: this.#events.count > before ? 'committed' : 'unchanged',
+				restored: 'stayed',
+			}
+		}
 		navigator.navigate(match === 'hit' ? '/c' : '/missing')
 		if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
 		return {
@@ -619,7 +689,7 @@ export class NavigatorScenarioHarness {
 		this.#pending = undefined
 		const target = match === 'hit' ? '/d' : '/missing'
 		const state: NavigatorEntry = { index: 5, series: 'arrival' }
-		window.history.replaceState(state, '', target)
+		window.history.pushState(state, '', target)
 		const landed = waitForHistory('popstate')
 		window.dispatchEvent(new PopStateEvent('popstate', { state }))
 		await landed
@@ -783,10 +853,11 @@ export async function buildNavigatorMatrixCases(): Promise<readonly MatrixCase[]
 		['listening', 'navigate', { guard: 'async', match: 'hit' }],
 		['idle', 'arrival', {}],
 		['idle-guarding', 'arrival', {}],
-		['listening', 'arrival', { guard: 'unguarded', match: 'hit' }],
-		['listening', 'arrival', { guard: 'unguarded', match: 'miss' }],
-		['listening', 'arrival', { guard: 'async', match: 'hit' }],
+		['listening', 'arrival', { guard: 'unguarded', match: 'hit', indexed: 'unindexed' }],
+		['listening', 'arrival', { guard: 'unguarded', match: 'miss', indexed: 'unindexed' }],
+		['listening', 'arrival', { guard: 'async', match: 'hit', indexed: 'unindexed' }],
 		['restoring', 'arrival', {}],
+		['restoring', 'navigate', { guard: 'async', match: 'hit' }],
 		['idle', 'verdict-allow', {}],
 		['listening', 'verdict-veto', {}],
 		['restoring', 'guard-throw', {}],

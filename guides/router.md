@@ -379,22 +379,40 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - `navigate` and an intercepted link ask the guard before the URL moves: a
       veto leaves the location, the history length, and `active` unchanged,
       and an allowed navigation pushes its entry, then commits.
-    - When the browser moves the URL first (`popstate` or `hashchange`), every
-      landing resolves and asks the guard, one on the entry `active` describes
-      included, and a hit the guard allows emits `navigate`. Only the landing of
-      a restore resolves nothing and aborts nothing.
-    - A veto of such a landing moves the browser back with `history.go` to the
-      entry `active` describes, by the difference of the two `index` values, when
-      both entries carry one `series`. For an entry of another `series`, or one
-      the navigator did not write — a native fragment link, an address-bar
-      edit, or an entry from before `start` — the location stays where the
-      browser put it, `active` stays unchanged, and the consumer reconciles
-      them.
+    - When the browser moves the URL first (`popstate` or `hashchange`), a
+      landing that matches a route or the `fallback` asks the guard one time, and
+      one the guard allows emits `navigate`. A landing that matches neither asks
+      no guard and leaves `active` `undefined`. An event at the entry the
+      navigator last resolved, pushed, or restored, known by
+      `navigation.currentEntry.key`, resolves nothing and aborts nothing.
+    - A veto of such a landing restores the entry `active` describes with
+      `navigation.traverseTo`, whoever wrote the landed entry. One restore runs
+      at a time. A `navigate` made meanwhile waits for it to end, unless a later
+      navigation supersedes it. When the guard allows an arrival meanwhile, one
+      further restore moves the browser to that entry. `stop` leaves a restore in
+      flight, and a later `start` or `navigate` waits for it to end.
+    - Without `window.navigation`, the restore is `history.go` by the difference
+      of the two `index` values, when both entries carry one `series`, one `go`
+      at a time. Any other entry leaves the location where the browser put it,
+      and the consumer reconciles it with `active`. A `navigate` does not wait
+      there, a `go` that lands after a push or a `stop` resolves as a landing of
+      its own, a `go` that never lands holds later restores back until a
+      `navigate` or a `stop`, and a `hashchange` can ask the guard again for one
+      landing (known limitations).
+    - Where `window.navigation` exists, a URL that `history.replaceState` or
+      `location.replace` writes over the entry last resolved is not resolved, and
+      `active` keeps the previous match (known limitation).
     - In hash mode, a traversal between two entries with one hash fires no
       `hashchange`, so the navigator does not see it (known limitation). A later
-      veto returns to the entry it last saw. When a consumer replaces the refused
-      hash with the active one during a restore, the restore reports no landing,
-      and the next arrival is skipped if it lands on the active entry.
+      veto returns to the entry it last saw.
+    - In hash mode, the `hashchange` of a traversal made before a `navigate`
+      supersedes that `navigate` while its verdict is pending (known limitation).
+    - An entry a consumer pushes stays until an event resolves it. The browser
+      leaves one pushed during a backward restore (known limitation).
+    - A native link can remove the active entry from the history (known
+      limitation). The restore then moves nothing, the navigator tries one
+      further time, and `active` keeps the previous match until a navigation
+      commits.
     - Each navigation holds an `@orkestrel/abort` handle until its verdict
       arrives. A newer navigation, `stop`, and `destroy` abort every pending
       handle, and a verdict that resolves after its abort (`signal.aborted`)
@@ -665,12 +683,12 @@ alone. In 0.0.22 both moved the URL first and asked the guard after, and no veto
 the browser back, so the address bar kept the vetoed location while `active` kept the
 previous match. When the browser moves first, through back, forward, a native fragment
 link, or an address-bar edit, a veto moves the browser back to the entry `active`
-describes when both entries carry one `series`. A page reload on an entry the
-navigator wrote keeps its `series`, and a `start` on any other entry opens another.
-For an entry of another `series`, or one the navigator did not write, the address bar
-keeps the vetoed location while `active` keeps the previous match: compare `location`
-with `active` in your own `hashchange` or `popstate` listener and `navigate` to the
-location you want.
+describes, whoever wrote the landed entry. Without `window.navigation`, it does so only
+when both entries carry one `series`. A page reload on an entry the navigator wrote keeps
+its `series`, and a `start` on any other entry opens another. For an entry of another
+`series`, or one the navigator did not write, the address bar there keeps the vetoed
+location while `active` keeps the previous match: compare `location` with `active` in
+your own `hashchange` or `popstate` listener and `navigate` to the location you want.
 
 ```ts
 import { createNavigator } from '@orkestrel/router/browser'

@@ -39,9 +39,11 @@ import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers
  * - **The guard runs before the URL moves.** `navigate` and an intercepted link ask the guard
  *   first, and only an allowed navigation pushes the entry (or the hash) and commits.
  * - **A veto after the browser moved the URL.** On a `popstate` or `hashchange` veto, the
- *   navigator moves the browser back with `history.go` to the entry `active` describes, when both
- *   entries carry one `series` of the {@link NavigatorEntry} it writes into `history.state`. For
- *   any other entry the location stays where the browser put it.
+ *   navigator restores the entry `active` describes with `navigation.traverseTo`, one restore at a
+ *   time, and a `navigate` made meanwhile waits for the restore to end. Without
+ *   `window.navigation` it restores with `history.go`, when both entries carry one `series` of the
+ *   {@link NavigatorEntry} it writes into `history.state`; any other entry leaves the location
+ *   where the browser put it.
  * - **Pending navigations.** Each navigation holds an `@orkestrel/abort` handle until its verdict
  *   arrives; a newer navigation, `stop`, and `destroy` abort every pending handle.
  * - **Re-entrancy.** A `navigate` called during a `navigate` emission runs in a microtask after
@@ -76,8 +78,13 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	readonly #emissions = new Set<AbortInterface>()
 	#active: RouterMatch<Meta> | undefined
 	#entry: NavigatorEntry | undefined
+	#key: string | undefined
+	#seen: string | undefined
+	#restoring: string | undefined
+	#queued: string | undefined
+	#starting = false
+	#rewinding: (NavigatorEntry & { readonly offset: number }) | undefined
 	#started = false
-	#restoring = false
 
 	constructor(options: NavigatorOptions<Meta>) {
 		refuseValue(
@@ -138,10 +145,12 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 			window.addEventListener('popstate', this.#listener)
 			if (this.#intercept) document.addEventListener('click', this.#clickListener)
 		}
-		if (this.#position() === undefined) {
-			window.history.replaceState({ index: 0, series: crypto.randomUUID() }, '')
+		if (this.#restoring !== undefined) {
+			this.#supersede()
+			this.#starting = true
+			return
 		}
-		this.#resolve(this.#position())
+		this.#open()
 	}
 
 	stop(): void {
@@ -153,27 +162,32 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 			window.removeEventListener('popstate', this.#listener)
 			if (this.#intercept) document.removeEventListener('click', this.#clickListener)
 		}
-		this.#restoring = false
+		this.#starting = false
+		this.#rewinding = undefined
 		this.#supersede()
 	}
 
 	navigate(path: string): void {
 		if (this.#emitter.destroyed) return
+		const url = this.#target(path)
 		if (this.#emissions.size > 0) {
 			this.#defer(path)
 			return
 		}
-		const url = this.#target(path)
 		const to = this.#lookup(url)
 		this.#supersede()
+		if (this.#restoring !== undefined) {
+			this.#queued = path
+			return
+		}
 		if (to === undefined) {
-			this.#miss(this.#push(url))
+			this.#miss(this.#push(url), this.#locate())
 			return
 		}
 		const handle = createAbort()
 		const guard = this.#guard
 		if (guard === undefined) {
-			this.#commit(to, this.#push(url), handle)
+			this.#commit(to, this.#push(url), this.#locate(), handle)
 			return
 		}
 		this.#pending.add(handle)
@@ -188,39 +202,65 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 
 	// === Private
 
-	// Only the landing of a restore resolves nothing and aborts nothing. An arrival at the entry
-	// `active` describes resolves too: a traversal between equal hashes fires no `hashchange`, so
-	// the browser can have left that entry unseen.
+	// `hashchange` is a queued event, so it reads the entry shown when it runs: the entry decides.
 	#arrive(): void {
+		const key = this.#locate()
+		if (key === undefined) {
+			this.#rewound()
+		} else if (key === this.#restoring) {
+			this.#seen = key
+		} else if (key === this.#seen) {
+			this.#settle()
+		} else {
+			this.#resolve(this.#position())
+		}
+	}
+
+	// Without an entry key, a landing on the active entry or where the outstanding `go` leads is its
+	// own. A browser can count `go` from the entry shown when it runs, so any other landing in the
+	// series moves the entry it leads to.
+	#rewound(): void {
 		const landed = this.#position()
-		const restored = this.#restoring
-		this.#restoring = false
-		if (
-			restored &&
-			landed?.series === this.#entry?.series &&
-			landed?.index === this.#entry?.index
-		) {
-			return
+		const rewinding = this.#rewinding
+		this.#rewinding = undefined
+		if (rewinding !== undefined && landed?.series === rewinding.series) {
+			if (landed.index === rewinding.index || landed.index === this.#entry?.index) {
+				this.#settle()
+				return
+			}
+			this.#rewinding = { ...rewinding, index: landed.index + rewinding.offset }
 		}
 		this.#resolve(landed)
+	}
+
+	#open(): void {
+		if (this.#position() === undefined) {
+			window.history.replaceState({ index: 0, series: crypto.randomUUID() }, '')
+		}
+		this.#resolve(this.#position())
 	}
 
 	// Resolve the location the browser already shows; `landed` is that entry.
 	#resolve(landed: NavigatorEntry | undefined): void {
 		const to = this.#lookup(window.location)
+		const key = this.#locate()
 		this.#supersede()
+		this.#starting = false
+		this.#seen = key
 		if (to === undefined) {
-			this.#miss(landed)
+			this.#miss(landed, key)
+			this.#settle()
 			return
 		}
 		const handle = createAbort()
 		const guard = this.#guard
 		if (guard === undefined) {
-			this.#commit(to, landed, handle)
+			this.#commit(to, landed, key, handle)
+			this.#settle()
 			return
 		}
 		this.#pending.add(handle)
-		void this.#arrival(guard, to, this.#active, landed, handle)
+		void this.#arrival(guard, to, this.#active, landed, key, handle)
 	}
 
 	// The browser's own parser builds the destination, so the text matched here is the text
@@ -249,11 +289,20 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	// the navigator did not write writes none.
 	#push(url: URL): NavigatorEntry | undefined {
 		const current = this.#position()
-		this.#restoring = false
-		if (!this.#history && url.hash === window.location.hash) return current
+		this.#rewinding = undefined
+		if (!this.#history && url.hash === window.location.hash) {
+			this.#seen = this.#locate()
+			return current
+		}
 		const next = current === undefined ? undefined : { ...current, index: current.index + 1 }
 		window.history.pushState(next ?? null, '', this.#history ? url.href : url.hash)
+		this.#seen = this.#locate()
 		return next
+	}
+
+	#locate(): string | undefined {
+		const navigation: Navigation | undefined = window.navigation
+		return navigation?.currentEntry?.key
 	}
 
 	#position(): NavigatorEntry | undefined {
@@ -262,17 +311,24 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		return { index: state.index, series: state.series }
 	}
 
-	#commit(to: RouterMatch<Meta>, entry: NavigatorEntry | undefined, handle: AbortInterface): void {
+	#commit(
+		to: RouterMatch<Meta>,
+		entry: NavigatorEntry | undefined,
+		key: string | undefined,
+		handle: AbortInterface,
+	): void {
 		this.#active = to
 		this.#entry = entry
+		this.#key = key
 		this.#emissions.add(handle)
 		this.#emitter.emit('navigate', to)
 		this.#emissions.delete(handle)
 	}
 
-	#miss(entry: NavigatorEntry | undefined): void {
+	#miss(entry: NavigatorEntry | undefined, key: string | undefined): void {
 		this.#active = undefined
 		this.#entry = entry
+		this.#key = key
 	}
 
 	#defer(path: string): void {
@@ -287,6 +343,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	}
 
 	#supersede(): void {
+		this.#queued = undefined
 		for (const handle of this.#pending) {
 			this.#pending.delete(handle)
 			handle.abort()
@@ -300,7 +357,10 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		url: URL,
 		handle: AbortInterface,
 	): Promise<void> {
-		if (await this.#verdict(guard, to, from, handle)) this.#commit(to, this.#push(url), handle)
+		const allowed = await this.#verdict(guard, to, from, handle)
+		if (allowed === undefined) return
+		if (allowed) this.#commit(to, this.#push(url), this.#locate(), handle)
+		else this.#settle()
 	}
 
 	async #arrival(
@@ -308,12 +368,13 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		to: RouterMatch<Meta>,
 		from: RouterMatch<Meta> | undefined,
 		landed: NavigatorEntry | undefined,
+		key: string | undefined,
 		handle: AbortInterface,
 	): Promise<void> {
 		const allowed = await this.#verdict(guard, to, from, handle)
 		if (allowed === undefined) return
-		if (allowed) this.#commit(to, landed, handle)
-		else this.#restore(landed)
+		if (allowed) this.#commit(to, landed, key, handle)
+		this.#settle()
 	}
 
 	// A verdict that arrives after its navigation was superseded is absent.
@@ -343,14 +404,52 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		}
 	}
 
+	// Restore the active entry from an entry an event resolved, then run the `navigate` that waited.
+	// An entry a consumer pushed stays until an event resolves it. `rejections` counts the restores
+	// rejected in a row; a second one means the entry is gone.
+	#settle(rejections = 0): void {
+		if (this.#restoring !== undefined || this.#pending.size > 0) return
+		if (this.#started) {
+			const key = this.#key
+			const shown = this.#locate()
+			if (shown === undefined) {
+				this.#rewind()
+			} else if (key !== undefined && shown === this.#seen && shown !== key && rejections < 2) {
+				void this.#restore(key, rejections)
+				return
+			}
+		}
+		const path = this.#queued
+		this.#queued = undefined
+		if (path !== undefined) this.navigate(path)
+	}
+
+	// `stop` leaves the traversal in flight, so `start` and `navigate` wait for its end here.
+	async #restore(key: string, rejections: number): Promise<void> {
+		this.#restoring = key
+		const { committed, finished } = window.navigation.traverseTo(key)
+		const [end] = await Promise.allSettled([finished, committed])
+		this.#restoring = undefined
+		if (this.#locate() === key) this.#seen = key
+		if (!this.#starting) {
+			this.#settle(end.status === 'fulfilled' || key !== this.#key ? 0 : rejections + 1)
+			return
+		}
+		const path = this.#queued
+		this.#open()
+		if (path !== undefined) this.navigate(path)
+	}
+
 	// The distance between two entries is known only inside one series, so any other entry leaves the
 	// location where the browser put it.
-	#restore(landed: NavigatorEntry | undefined): void {
+	#rewind(): void {
+		const landed = this.#position()
 		const entry = this.#entry
-		if (landed === undefined || entry === undefined) return
+		if (this.#rewinding !== undefined || landed === undefined || entry === undefined) return
 		if (landed.series !== entry.series || landed.index === entry.index) return
-		this.#restoring = true
-		window.history.go(entry.index - landed.index)
+		const offset = entry.index - landed.index
+		this.#rewinding = { ...entry, offset }
+		window.history.go(offset)
 	}
 
 	// A guard throw reaches the `error` handler, and a throwing handler is swallowed as the emitter

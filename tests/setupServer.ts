@@ -1986,6 +1986,82 @@ export const TLA_CASES: readonly TLACase[] = Object.freeze([
 		],
 	},
 	{
+		name: 'navigatorRestore',
+		subjects: ['src/browser/Navigator.ts'],
+		deadlock: false,
+		contract: 'tests/src/browser/Navigator.test.ts:1572',
+		invariants: [
+			'locationShowsActive',
+			'refusedNeverActive',
+			'landingReadOnce',
+			'oneTraversalInFlight',
+			'callCommitsOnce',
+			'callEnds',
+			'traversalAwaited',
+			'lastAllowedWins',
+			'consumerEntryStays',
+			'stopKeepsTraversal',
+		],
+		states: 4_100,
+		controls: [
+			{
+				target: 'locationShowsActive',
+				from: "\tif (verdict === 'refuse') {\n\t\tsettle()\n\t\treturn\n\t}\n\taccept(target",
+				to: "\tif (verdict === 'refuse') {\n\t\treturn\n\t}\n\taccept(target",
+			},
+			{
+				target: 'refusedNeverActive',
+				from: '\t\tsettle()\n\t\treturn\n\t}\n\taccept(target',
+				to: '\t\tsettle()\n\t}\n\taccept(target',
+			},
+			{
+				target: 'landingReadOnce',
+				from: '\tif (state.location === state.restoring) {\n\t\tstate.seen = state.location\n\t\treturn\n\t}\n',
+				to: '',
+			},
+			{
+				target: 'oneTraversalInFlight',
+				from: "\t\tif (state.restoring !== 'none') return\n",
+				to: '',
+			},
+			{
+				target: 'callCommitsOnce',
+				from: '\tstate.queued = false\n\trun()\n',
+				to: '\trun()\n',
+			},
+			{
+				target: 'callEnds',
+				from: '\tstate.queued = false\n\trun()\n',
+				to: '\tstate.queued = false\n',
+			},
+			{
+				target: 'traversalAwaited',
+				from: "\tif (state.restoring !== 'none') {\n\t\tstate.queued = true\n\t\tstate.outcome = 'waiting'\n\t\treturn\n\t}\n",
+				to: '',
+			},
+			{
+				target: 'traversalAwaited',
+				from: "\tif (state.restoring !== 'none') {\n\t\tstate.starting = true\n\t\treturn\n\t}\n",
+				to: '',
+			},
+			{
+				target: 'lastAllowedWins',
+				from: '\tstate.last = target\n\tstate.active = target\n',
+				to: '\tstate.last = target\n',
+			},
+			{
+				target: 'consumerEntryStays',
+				from: 'state.started && state.location === state.seen && ',
+				to: 'state.started && ',
+			},
+			{
+				target: 'stopKeepsTraversal',
+				from: '\tstate.starting = false\n\tsupersede()\n}\n',
+				to: '\tstate.starting = false\n}\n',
+			},
+		],
+	},
+	{
 		name: 'serverResponseStream',
 		subjects: ['src/server/helpers.ts'],
 		deadlock: false,

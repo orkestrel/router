@@ -79,12 +79,13 @@ export interface NavigatorEntry {
  *   after the navigation was SUPERSEDED (`signal.aborted`), is discarded —
  *   `active` stays unchanged and nothing is emitted. `navigate` and an
  *   intercepted link ask the guard before the URL moves, so a veto leaves the
- *   location unchanged too. A `popstate` or `hashchange` asks the guard on
- *   every landing, one on the entry `active` describes included, except the
- *   landing of a restore. After a veto there, the navigator moves the browser
- *   back to the entry `active` describes when both entries carry one `series`
- *   ({@link NavigatorEntry}); any other entry leaves the location for the
- *   consumer to reconcile with `active`. `signal` fires when a
+ *   location unchanged too. A `popstate` or `hashchange` asks the guard one
+ *   time for a landing that matches a route or the `fallback`, and not for
+ *   the entry the navigator last resolved, pushed, or restored. After a
+ *   veto there, the navigator moves the browser back to the entry `active`
+ *   describes. Without `window.navigation` it does so only when both entries
+ *   carry one `series` ({@link NavigatorEntry}); any other entry leaves the
+ *   location for the consumer to reconcile with `active`. `signal` fires when a
  *   NEWER navigation starts (or on `stop`/`destroy`), so a slow async guard
  *   can cancel its own work off it. A throw routes to the `error` handler
  *   described later in this list and vetoes the navigation.
@@ -149,7 +150,8 @@ export interface NavigatorInterface<Meta> {
 	 * Hash mode binds `hashchange`; history mode binds `popstate` and, where `intercept`
 	 * is set, same-origin link interception. A current history entry that carries no
 	 * {@link NavigatorEntry} gets one as its `history.state`, with `index` 0 and a
-	 * `series` of its own. After `destroy`, it does nothing.
+	 * `series` of its own. A call made while a restore is in flight resolves after the restore
+	 * ends. After `destroy`, it does nothing.
 	 */
 	start(): void
 	/** Stops listening and aborts any pending guard — idempotent. */
@@ -163,7 +165,8 @@ export interface NavigatorInterface<Meta> {
 	 * `series`, one past its `index`, or `null` when the current entry carries none. A hash
 	 * navigation to the hash the location shows keeps its entry and resolves directly. Thrown
 	 * when the history-mode path resolves on another origin: a `ContractError` coded
-	 * `pattern`. After `destroy`, it does nothing.
+	 * `pattern`. A call made while a refused landing is being restored waits for the restore to end,
+	 * where `window.navigation` exists. After `destroy`, it does nothing.
 	 */
 	navigate(path: string): void
 	/** Stops listening, aborts any pending guard, and tears down the emitter. */

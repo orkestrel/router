@@ -1,4 +1,4 @@
-// Traces: src/browser/Navigator.ts:147-366
+// Traces: src/browser/Navigator.ts:156-465
 interface NavigatorGuardState {
 	destroyed: boolean
 	pendingA: boolean

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createRecorder, waitForDelay } from '@orkestrel/test'
 import {
 	DOOR_PATHS,
+	GUARDED_MODES,
 	NavigatorScenarioHarness,
 	TestClickVerdict,
 	buildDoorRoutes,
@@ -14,6 +15,7 @@ import {
 	createScriptedGuard,
 	createStubNavigator,
 	drainNavigators,
+	hideNavigation,
 	safeClick,
 	setHash,
 	settleHash,
@@ -131,6 +133,22 @@ describe('browser setup helpers', () => {
 		await waitForDelay()
 		expect(guarded.active?.path).toBe('/c')
 		drainNavigators(pageNavigators)
+	})
+
+	it.for(GUARDED_MODES)('starts a guarded navigator in $mode mode', async ({ start, read }) => {
+		const pageNavigators: Array<NavigatorInterface<PageMeta>> = []
+		const guarded = await start(pageNavigators, () => true, ['/b'])
+		expect(guarded.active?.path).toBe('/b')
+		expect(read()).toBe('/b')
+		drainNavigators(pageNavigators)
+	})
+
+	it('hides window.navigation until the returned function shows it again', () => {
+		const present = window.navigation
+		const show = hideNavigation()
+		expect(window.navigation).toBeUndefined()
+		show()
+		expect(window.navigation).toBe(present)
 	})
 
 	it('runs NavigatorScenarioHarness, scenario builders, and matrix case collectors', async () => {
