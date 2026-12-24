@@ -54,7 +54,8 @@ import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers
  * - **One queue.** Each call, landing, verdict, and restore end is a {@link NavigatorRequest}. A
  *   request made while another runs, runs after it, before the outer call returns.
  * - **Pending guard.** A `navigate`, a landing, `stop`, and `destroy` abort it and drop each
- *   waiting `navigate`; `stop` and `destroy` also drop a waiting `start` and a waiting landing.
+ *   waiting `navigate`; `stop` and `destroy` also drop a waiting `start` and a waiting landing. A
+ *   `start` that begins listening aborts a pending verdict too.
  * - **Restores.** When the queue empties and the driver's `place` is not the one `active`
  *   describes, the navigator asks the driver to restore that place, one restore at a time. `start`
  *   and `navigate` wait for the restore to end. A lost restore is not repeated by its own end.

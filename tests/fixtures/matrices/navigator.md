@@ -14,7 +14,7 @@ How does the browser `Navigator` transition across start, stop, guarded navigati
 - The record's place is what a push returned, a landing reported, or the driver showed at `start`. A push that returns nothing commits nothing.
 - Requests run one at a time in the turn that made them: a request made while another runs, runs after it, before the outer call returns.
 - During a restore `start` and `navigate` wait for its settle; every other request runs at once.
-- A `navigate`, an `arrival`, a `stop`, and a `destroy` abort the pending verdict and drop each waiting `navigate`; `stop` and `destroy` also drop a waiting `start`.
+- A `navigate`, an `arrival`, a `stop`, and a `destroy` abort the pending verdict and drop each waiting `navigate`; `stop` and `destroy` also drop a waiting `start` and a waiting `arrival`.
 - One rule starts a restore: no request waits, the state is `listening`, and the driver shows a place other than the record's. A `settle-lost` skips it, so a lost restore starts no further one.
 - Where the driver cannot restore the record's place, an `elsewhere` row reads as its `record` row. The driver also refuses while the browser shows an entry it did not report, and that entry stays shown.
 - The return to a place no restore left arrives as `settle-landed` in `listening` or `guarding`, not as `arrival`, so it asks no guard and aborts none.

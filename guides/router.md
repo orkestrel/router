@@ -301,9 +301,10 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
    both directions.
 2. **Doc-to-source method bijection.** The `## Methods` tables list exactly
    `RouterInterface`'s, `GroupInterface`'s, `DispatcherInterface`'s,
-   `DispatchGroupInterface`'s, and `NavigatorInterface`'s public methods —
-   exhaustive, both directions — and `Router` / `Group` / `Dispatcher` /
-   `DispatchGroup` / `Navigator` expose the same public methods, no more.
+   `DispatchGroupInterface`'s, `NavigatorInterface`'s, and
+   `NavigatorDriverInterface`'s public methods — exhaustive, both directions —
+   and `Router` / `Group` / `Dispatcher` / `DispatchGroup` / `Navigator` /
+   `HistoryDriver` / `NavigationDriver` expose the same public methods, no more.
 3. **Path grammar.** Segment kinds: literal (`/users`), param
    (`:name`, one segment, with optional literal text after the name, as in
    `:name.json`), wildcard (`*name`, final segment only, captures the rest of
@@ -420,7 +421,8 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     `//elsewhere.example/b`, before the guard runs; 0.0.22 handed that path to
     `pushState`, which threw a `DOMException`. `navigate` pushes an
     entry in both modes, `#path` in hash mode. A hash `navigate` to the hash the
-    location shows keeps its entry.
+    location shows keeps its entry when the driver's `place` holds the address
+    shown.
 15. **Fallback semantics.** A location that matches nothing, or in history
     mode lies outside `base`, resolves the configured `fallback` pattern
     (default: the first route's path) through the same engine. 0.0.22 matched
@@ -430,10 +432,15 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     emits nothing — no phantom match is ever fabricated.
 16. **Guard + supersede semantics.** An optional `guard(to, from, signal)` may
     veto (or asynchronously veto) a navigation.
-    - `navigate` and an intercepted link ask the guard before the URL moves: a
-      veto leaves the location, the history length, and `active` unchanged,
-      and an allowed navigation pushes its entry, then commits. A `navigate`
-      whose push a consumer prevents commits nothing.
+    - `navigate` and an intercepted link to an address that matches a route or
+      the `fallback` ask the guard before the URL moves: the navigation writes
+      nothing before an allowed verdict, a veto leaves the history length and
+      `active` unchanged, and an allowed navigation pushes its entry, or in hash
+      mode can keep the entry shown, then commits. A `navigate` whose push a
+      consumer prevents commits nothing. The location can still move after a
+      veto: a `navigate` made while the verdict of a landing is pending
+      supersedes that landing, and after its veto the navigator can restore the
+      entry `active` describes.
     - When the browser moves first, the driver reports a landing: an entry or an
       address other than the one the navigator last resolved, pushed, or
       restored. A landing that matches a route or the `fallback` asks the guard
@@ -458,7 +465,10 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
       handle, and a verdict that resolves after its abort (`signal.aborted`)
       is discarded, same as a synchronous `false`/rejected verdict: `active`
       stays unchanged and nothing is emitted. A guard throw routes to the
-      `error` handler (not through the emitter's own `emit`) and vetoes.
+      `error` handler (not through the emitter's own `emit`) and vetoes. A write
+      the browser refuses after an allowed verdict reaches that handler as a
+      guard throw does, and commits nothing. Without an `error` option, both are
+      silent.
     - A `navigate` called from a `navigate` listener runs after the emission
       ends, before the outer call returns, or after the end of a restore in
       flight. Every listener of one emission reads `active` equal to the match it
@@ -479,10 +489,12 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - `HistoryDriver` writes that state at three times. `start` replaces the
       state of an entry that holds no `NavigatorEntry` with `index` 0 and a random
       `series`. A push writes the next `index`, or `index` 0 of another `series`
-      from an entry that holds none. A landing outside a restore on an entry whose
-      state is `null` writes the next `index` when the driver's `place` has a name
-      and `history.length` changed, which shows that a link or a consumer pushed
-      the entry.
+      from an entry that holds none. A landing outside a restore and outside a
+      write of the driver, on an entry whose state is `null`, writes the next
+      `index` when the driver's `place` has a name and `history.length` fell or
+      grew by one since the driver last read it, as a link changes it. After
+      a growth of two or more, which one link does not cause, the entry stays
+      unnamed.
     - To keep the name `HistoryDriver` gave an entry, spread `history.state` into
       a state you write:
       `history.replaceState({ ...history.state, scroll: 40 }, '')`.
@@ -510,11 +522,19 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
       `createNavigationDriver()` restores from an entry of any writer.
     - A `start` and a `navigate` made during a restore wait for its end. 0.0.32
       ran them at once.
+    - The navigator checks its options when it is made. An unknown key, a value
+      that fails the check of its option, such as a string as `history`, and a
+      `driver` that lacks its `emitter` or one of its methods each throw a
+      `ContractError`. 0.0.32 checked `guard`, `fallback`, `base`, and the `path`
+      of each route, and ignored an unknown key.
 19. **Limits of both drivers (known limitations).**
     - While the browser shows an entry a consumer pushed and no event reported,
       the driver refuses to restore, and the entry stays shown. An entry a
       consumer pushes during a backward restore is left behind when the restore
       lands.
+    - A consumer's `history.pushState` or `history.replaceState` fires neither
+      `popstate` nor `hashchange`: the address can then show what the consumer
+      wrote while `active` keeps its match.
     - A refused address that `history.replaceState` or `location.replace` wrote
       over the active entry stays in the address bar.
     - A guarded `navigate` made after a traversal commits and before its
@@ -522,14 +542,16 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - A write a consumer makes inside a landing, before the driver reads it, and
       a fragment a consumer writes inside the driver's push, are reported as
       landings, and `active` follows when the guard allows.
-    - A consumer that prevents a push and writes another address in the same
-      listener is not seen: the navigator commits the path it was given.
+    - A consumer that prevents a push and writes another address with
+      `history.pushState` or `history.replaceState` in the same listener can go
+      unseen: the navigator then commits the path it was given.
     - A `hashchange` whose `newURL` equals the address a consumer has pushed since
       is read as a landing there.
-    - A first `start` whose guard refuses has no entry to restore, so the refused
-      location stays shown.
+    - A first `start` whose guard refuses, with no `navigate` committed before it,
+      has no entry to restore, so the refused location stays shown.
     - A hash `navigate` to the hash an unreported entry of a consumer shows
-      pushes a second entry at that hash.
+      pushes a second entry at that hash, unless the driver's `place` holds the
+      address shown.
     - In a frame, a traversal can move the top page.
     - The tests run in Chromium alone. Firefox, WebKit, the back-forward cache,
       and the toolbar buttons of the browser are unmeasured.
@@ -537,21 +559,30 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - An entry the driver cannot name is not restored from: a link entry that
       left `history.length` unchanged, as from the next-to-last entry or at the
       browser's cap on entries, a link entry reached while the driver's `place`
-      has no name, an entry `location.replace` wrote, and an entry with a state of
-      another writer. Nor is an entry of another `series`.
+      has no name, an entry with a `null` state reached after `history.length`
+      grew by two or more since the driver last read it, an entry
+      `location.replace` wrote, and an entry with a state of another writer. Nor
+      is an entry of another `series`.
     - A state you write without the `index` and `series` of `history.state`
       unnames the entry, and the next `popstate` there asks the guard again.
     - An entry a consumer pushes with a copy of `history.state` holds the name of
       another entry, and a restore counts from the wrong one.
     - A link followed from an entry a consumer pushed, with no event between, can
-      get a wrong `index`. The restore then lands beside its target, and that
-      landing is reported, so `active` follows when the guard allows.
+      get a wrong `index`. So can an entry a traversal reaches among entries a
+      consumer pushed with no event, where those pushes dropped forward entries
+      and `history.length` fell or grew by one. The restore then lands beside its
+      target, and that landing is reported, so `active` follows when the guard
+      allows.
     - When a consumer's push dropped the entry `active` describes, a restore
       lands on whichever entry stands at that distance, and that landing asks the
       guard.
     - A `history.go` the browser drops fires no event, so `start` and `navigate`
       wait until `TRAVERSAL_LIMIT`, 1,000 ms, ends the restore. A consumer's write
-      inside the landing of a restore has the same effect.
+      inside the landing of a restore has the same effect. A restore whose target
+      lost its name to a state a consumer wrote can land as a reported landing:
+      the guard is asked for it as for any other landing, `navigate` fires for it
+      when the guard allows, and a `start` or `navigate` made after it can wait
+      until `TRAVERSAL_LIMIT`.
     - A person's traversal that lands on an entry the restore can end on counts as
       the end of the restore.
     - A `go` made during a pending traversal can count past the first entry, and
@@ -564,8 +595,10 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     - When the browser no longer holds the entry `active` describes, the driver
       refuses, and the refused entry stays shown.
     - In a frame, a write a consumer makes in the `navigate` event of a restore
-      ends the restore as lost although it lands. The landing that follows aborts
-      a pending guard and commits nothing.
+      ends the restore as lost although it lands. The landing that follows can
+      abort a pending guard. A `navigate` that waited for the restore can commit
+      before that landing, which then asks the guard, and `active` follows when
+      the guard allows.
     - In a top page, a `precommitHandler` a consumer sets on the traversal of a
       restore holds the restore, and each waiting `start` and `navigate`, until
       the handler resolves or another navigation begins.
@@ -825,8 +858,7 @@ navigator.start() // observes landings and intercepts same-origin <a> clicks
 
 A guard may veto synchronously or asynchronously; a superseded guard's
 verdict is discarded through its own `signal`. A `navigate` call or an intercepted
-link asks the guard before the URL moves, so a vetoed one leaves the address bar
-alone. In 0.0.22 both moved the URL first and asked the guard after, and no veto moved
+link asks the guard before the URL moves, so a vetoed one writes no address. In 0.0.22 both moved the URL first and asked the guard after, and no veto moved
 the browser back, so the address bar kept the vetoed location while `active` kept the
 previous match. When the browser moves first, through back, forward, a native fragment
 link, or an address-bar edit, a veto moves the browser back to the entry `active`
@@ -871,13 +903,15 @@ import {
 
 const navigator = createNavigator({
 	routes: [
-		{ path: '/private', meta: { title: 'Private' } },
 		{ path: '/', meta: { title: 'Home' } },
+		{ path: '/private', meta: { title: 'Private' } },
 	],
 	driver: supportsNavigation() ? createNavigationDriver() : createHistoryDriver(),
 	guard: (to) => to.path !== '/private',
 })
-navigator.start() // a landing on '#/private' returns to '#/', whoever pushed the entry
+// Under the Navigation driver, a refused landing on '#/private' can return to the entry `active`
+// describes, whoever pushed the refused one.
+navigator.start()
 ```
 
 ### Composing a server

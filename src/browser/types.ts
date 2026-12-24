@@ -129,9 +129,9 @@ export type NavigatorRequest<Meta> =
  *
  * @remarks
  * - `land`: the browser shows `place`.
- * - `settle`: a restore ended; `landed` is `false` when it reached nothing. A `true` also arrives
- *   with no restore in flight, when the browser shows `place` again after a `restore` made there
- *   returned `false` or settled `false`: a restore can begin.
+ * - `settle`: a restore ended; `landed` is `false` when it reached nothing. A `true` can also
+ *   arrive with no restore in flight, when the browser shows `place` again after a `restore` made
+ *   there returned `false` or settled `false`: a restore can begin.
  */
 export type NavigatorDriverEventMap = {
 	readonly land: readonly [place: NavigatorPlace]
@@ -147,10 +147,12 @@ export interface NavigatorDriverInterface {
 	 * Holds the observable surface for {@link NavigatorDriverEventMap}.
 	 *
 	 * @remarks
-	 * `land` and `settle` arrive in the order the browser showed the places. `land` never reports
-	 * the driver's own write, its own landing at the address restored, or a landing equal to `place`.
-	 * The first landing equal to `place` after a `restore` made there returned `false` or settled
-	 * `false` reports `settle` with `true`.
+	 * `land` and `settle` arrive in the order the browser showed the places. With no restore in
+	 * flight, a landing equal to `place`, as after the driver's own write, reports no `land`. The
+	 * landing that ends a restore, on the entry and at the address restored, reports `settle` and no
+	 * `land`; a restore that lands elsewhere, or on an entry whose name a consumer's state replaced,
+	 * can report `land`. A landing equal to `place` after a `restore` made there returned `false` or
+	 * settled `false` can report `settle` with `true`.
 	 */
 	readonly emitter: EmitterInterface<NavigatorDriverEventMap>
 	/**
@@ -182,7 +184,7 @@ export interface NavigatorDriverInterface {
 	 * Each `true` ends in exactly one `settle`, unless `destroy` comes first. An own landing whose
 	 * live address differs from the target reports `settle`, then `land`. An entry a consumer pushed
 	 * and the driver did not report stays shown. After a `false`, or a `settle` with `false`, the
-	 * return to the driver's `place` reports `settle` with `true`.
+	 * return to the driver's `place` can report `settle` with `true`.
 	 */
 	restore(place: NavigatorPlace): boolean
 	/** Stops reporting `land`; a restore in flight still reports its `settle`. */
@@ -218,8 +220,8 @@ export interface NavigatorDriverInterface {
  *   before a navigation commits; a `false`/rejected verdict, or one arriving
  *   after the navigation was SUPERSEDED (`signal.aborted`), is discarded —
  *   `active` stays unchanged and nothing is emitted. `navigate` and an
- *   intercepted link ask the guard before the URL moves, so a veto leaves the
- *   location unchanged too. `start`, and each landing the `driver` reports except
+ *   intercepted link ask the guard before the URL moves, so a vetoed `navigate`
+ *   writes no address. `start`, and each landing the `driver` reports except
  *   one at the entry and address the navigator already recorded, ask
  *   it one time for the location shown, when that matches a route or the
  *   `fallback`. After a veto there, the navigator asks the `driver` to
@@ -241,7 +243,9 @@ export interface NavigatorDriverInterface {
  *   similar-surface pin).
  * - `error` — the emitter's listener-error handler; ALSO the
  *   handler a thrown {@link guard} routes to (the Navigator's own pipeline,
- *   not a listener throw, so it is surfaced through the same channel).
+ *   not a listener throw, so it is surfaced through the same channel). A write
+ *   the browser refuses after an allowed verdict reaches it as a guard throw
+ *   does, and commits nothing. Omitted ⇒ both are silent.
  */
 export interface NavigatorOptions<Meta> {
 	readonly routes: ReadonlyArray<RouteEntry<Meta>>
@@ -307,10 +311,10 @@ export interface NavigatorInterface<Meta> {
 	 * A push a consumer prevents commits nothing. Under the default driver the pushed entry's
 	 * `history.state` is a {@link NavigatorEntry} in the current entry's `series`, one past its
 	 * `index`, or at `index` 0 of another `series` when the current entry holds none. A hash
-	 * navigation to the hash the location shows keeps its entry, unless a consumer wrote that
-	 * address and no event reported it. A history-mode path that resolves on another origin throws a
-	 * `ContractError` coded `pattern`. A call made while a restore is in flight waits for the restore
-	 * to end. After `destroy`, it does nothing.
+	 * navigation to the hash the location shows keeps its entry when the driver's `place` holds the
+	 * address shown, and pushes one otherwise. A history-mode path that resolves on another
+	 * origin throws a `ContractError` coded `pattern`. A call made while a restore is in flight waits
+	 * for the restore to end. After `destroy`, it does nothing.
 	 */
 	navigate(path: string): void
 	/** Stops listening, aborts any pending guard, and tears down the emitter. */

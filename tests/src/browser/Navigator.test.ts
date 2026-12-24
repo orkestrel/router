@@ -159,6 +159,41 @@ describe('Navigator', () => {
 			expect(navigator.active).toBeUndefined()
 			expect(recorder.count).toBe(0)
 		})
+
+		// The click fires a `popstate` whose own state is `null`, while the entry keeps its state.
+		it.for(GUARDED_DRIVERS)(
+			'changes nothing on a click on a plain link to the hash shown with a $name',
+			async ({ launch }) => {
+				await setHash('#/a')
+				const seen: string[] = []
+				const navigator = launch(navigators, GUARD_ROUTES, {
+					guard: (to) => {
+						seen.push(to.path)
+						return true
+					},
+				})
+				await waitForDelay()
+				const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
+				navigator.emitter.on('navigate', recorder.handler)
+				const { active } = navigator
+				const state: unknown = window.history.state
+				const anchor = createAnchor('#/a')
+				try {
+					const landed = waitForHistory('popstate')
+					anchor.click()
+					const [event] = await landed
+					expect(event).toHaveProperty('state', null)
+					await waitForDelay(250)
+				} finally {
+					anchor.remove()
+				}
+				expect(seen).toEqual(['/a'])
+				expect(recorder.count).toBe(0)
+				expect(active?.path).toBe('/a')
+				expect(navigator.active).toBe(active)
+				expect(window.history.state).toEqual(state)
+			},
+		)
 	})
 
 	describe('history mode: pushState/popstate + base stripping', () => {
@@ -3110,7 +3145,7 @@ describe('Navigator', () => {
 		})
 
 		it('throws a ContractError when the options hold an unknown key', () => {
-			const options: NavigatorOptions<PageMeta> = JSON.parse('{"routes":[],"guards":true}')
+			const options = { routes: [], guards: true }
 			expect(() => new Navigator<PageMeta>(options)).toThrow(ContractError)
 			expect(() => new Navigator<PageMeta>(options)).toThrow('guards')
 		})
@@ -3297,12 +3332,12 @@ describe('flagship fences', () => {
 		expect(navigator.active?.path).toBe('/private')
 	})
 
-	it('restores from an entry another writer pushed (guides/router.md — Choosing the Navigation driver)', async () => {
-		settleHistory('#/')
+	it('returns a refused landing to the active entry from a bare address (guides/router.md — Choosing the Navigation driver)', async () => {
+		settleHistory('/')
 		const navigator = createNavigator<TitleMeta>({
 			routes: [
-				{ path: '/private', meta: { title: 'Private' } },
 				{ path: '/', meta: { title: 'Home' } },
+				{ path: '/private', meta: { title: 'Private' } },
 			],
 			driver: supportsNavigation() ? createNavigationDriver() : createHistoryDriver(),
 			guard: (to) => to.path !== '/private',
@@ -3310,9 +3345,25 @@ describe('flagship fences', () => {
 		fenceNavigators.push(navigator)
 		navigator.start()
 		await waitForDelay()
+		expect(window.location.hash).toBe('')
+		expect(navigator.active?.path).toBe('/')
+		const anchor = createAnchor('#/private')
+		try {
+			// The `hashchange` proves the refused address was shown.
+			const landed = waitForHistory('hashchange')
+			anchor.click()
+			await landed
+			await waitForCondition('the active entry is restored', () => window.location.hash === '')
+			// No event ends the case, so it waits past a traversal before it reads the rest state.
+			await waitForDelay(250)
+			expect(window.location.hash).toBe('')
+			expect(navigator.active?.path).toBe('/')
+		} finally {
+			anchor.remove()
+		}
 		window.history.pushState({ foreign: true }, '', '#/private')
 		window.dispatchEvent(new Event('popstate'))
-		await waitForCondition('the active entry is restored', () => window.location.hash === '#/')
+		await waitForCondition('the active entry is restored', () => window.location.hash === '')
 		expect(navigator.active?.path).toBe('/')
 	})
 })
