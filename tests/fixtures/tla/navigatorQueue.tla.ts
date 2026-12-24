@@ -1,14 +1,14 @@
-// Traces: src/browser/Navigator.ts:187-202
-// Traces: src/browser/Navigator.ts:205-228
-// Traces: src/browser/Navigator.ts:230-264
-// Traces: src/browser/Navigator.ts:293-305
-// Traces: src/browser/Navigator.ts:312-328
-// Traces: src/browser/Navigator.ts:345-381
+// Traces: src/browser/Navigator.ts:198-212
+// Traces: src/browser/Navigator.ts:215-238
+// Traces: src/browser/Navigator.ts:240-274
+// Traces: src/browser/Navigator.ts:303-315
+// Traces: src/browser/Navigator.ts:322-338
+// Traces: src/browser/Navigator.ts:355-391
 // Traces: src/browser/drivers/HistoryDriver.ts:96-121
 // Traces: src/browser/drivers/HistoryDriver.ts:193-204
 // Traces: src/browser/drivers/HistoryDriver.ts:213-221
 // Traces: src/browser/drivers/HistoryDriver.ts:223-245
-// Traces: src/browser/drivers/HistoryDriver.ts:257-261
+// Traces: src/browser/drivers/HistoryDriver.ts:259-263
 // Contract boundary: src/browser/types.ts:183 (an entry a consumer pushed stays shown)
 
 // Three entries, `a` to `c`, that a person presses two times; `d` is what a `navigate` pushes, and
@@ -66,14 +66,14 @@ function supersede(): void {
 	if (state.outcome === 'waiting' || state.outcome === 'asked') state.outcome = 'ended'
 }
 
-// #discard: src/browser/Navigator.ts:312-318
+// #discard: src/browser/Navigator.ts:322-328
 function discard(): void {
 	if (state.pending === 'none') return
 	state.pending = 'none'
 	supersede()
 }
 
-// A superseding request enters: src/browser/Navigator.ts:187-202
+// A superseding request enters: src/browser/Navigator.ts:198-212
 function drop(): void {
 	if (state.waiting.includes('navigate')) supersede()
 	state.waiting = state.waiting.filter((operation) => operation !== 'navigate')
@@ -81,7 +81,7 @@ function drop(): void {
 	discard()
 }
 
-// #reconcile: src/browser/Navigator.ts:301-305, and restore: src/browser/drivers/HistoryDriver.ts:96-121
+// #reconcile: src/browser/Navigator.ts:311-315, and restore: src/browser/drivers/HistoryDriver.ts:96-121
 function reconcile(): void {
 	if (state.flight !== 'none' || state.pending !== 'none') return
 	if (state.place === state.record) return
@@ -93,7 +93,7 @@ function reconcile(): void {
 	state.flights += 1
 }
 
-// #settle: src/browser/Navigator.ts:293-299, and src/browser/drivers/HistoryDriver.ts:257-261
+// #settle: src/browser/Navigator.ts:303-309, and src/browser/drivers/HistoryDriver.ts:259-263
 function end(landed: boolean): void {
 	state.flight = 'none'
 	state.flights -= 1
@@ -102,7 +102,7 @@ function end(landed: boolean): void {
 	state.turn = true
 }
 
-// #run: src/browser/Navigator.ts:230-264
+// #execute: src/browser/Navigator.ts:240-274
 function run(operation: 'destroy' | 'navigate'): void {
 	discard()
 	if (operation === 'navigate') {
@@ -144,7 +144,7 @@ export function write(): void {
 	state.embedded = state.flight === 'none' ? 'free' : 'flight'
 }
 
-// #enter: src/browser/Navigator.ts:187-202; a call during a turn is one that a listener, a guard,
+// #enter: src/browser/Navigator.ts:198-212; a call during a turn is one that a listener, a guard,
 // or an error handler makes.
 export function call(operation: 'destroy' | 'navigate'): void {
 	if (state.destroyed || state.waiting.includes(operation)) return
@@ -161,7 +161,7 @@ export function call(operation: 'destroy' | 'navigate'): void {
 	state.turn = true
 }
 
-// One step of #drain: src/browser/Navigator.ts:205-228, the next request that can run, or the end
+// One step of #drain: src/browser/Navigator.ts:215-238, the next request that can run, or the end
 // of the turn.
 export function ask(): void {
 	if (!state.turn) return
@@ -176,7 +176,7 @@ export function ask(): void {
 	run(next)
 }
 
-// #ask, `judge`, and #commit: src/browser/Navigator.ts:345-381; the verdict of an aborted handle
+// #ask, `judge`, and #commit: src/browser/Navigator.ts:355-391; the verdict of an aborted handle
 // can arrive at any time after a second request.
 export function answer(handle: 'live' | 'aborted', verdict: 'allow' | 'refuse'): void {
 	const asked = handle === 'live' ? state.pending : 'push'

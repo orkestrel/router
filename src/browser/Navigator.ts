@@ -22,6 +22,7 @@ import {
 	isObject,
 	isString,
 	lazyOption,
+	objectOf,
 	optionFaultToError,
 	optionalOption,
 	pickDefined,
@@ -53,7 +54,7 @@ import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers
  * - **One queue.** Each call, landing, verdict, and restore end is a {@link NavigatorRequest}. A
  *   request made while another runs, runs after it, before the outer call returns.
  * - **Pending guard.** A `navigate`, a landing, `stop`, and `destroy` abort it and drop each
- *   waiting `navigate`; `stop` and `destroy` also drop a waiting `start`.
+ *   waiting `navigate`; `stop` and `destroy` also drop a waiting `start` and a waiting landing.
  * - **Restores.** When the queue empties and the driver's `place` is not the one `active`
  *   describes, the navigator asks the driver to restore that place, one restore at a time. `start`
  *   and `navigate` wait for the restore to end. A lost restore is not repeated by its own end.
@@ -106,7 +107,16 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 				),
 				intercept: defaultOption(isBoolean, false, { limit: 'boolean or undefined' }),
 				driver: lazyOption(
-					(value): value is NavigatorDriverInterface => isObject(value),
+					(value): value is NavigatorDriverInterface =>
+						// Leaves out `place`, whose getter can read the browser before `start`.
+						objectOf({
+							emitter: objectOf({ on: isFunction }),
+							start: isFunction,
+							push: isFunction,
+							restore: isFunction,
+							stop: isFunction,
+							destroy: isFunction,
+						})(value),
 					() => new HistoryDriver(),
 					{ limit: 'a navigator driver or undefined' },
 				),
@@ -130,11 +140,12 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 						...pickDefined({ context: error.context }),
 					})
 				},
+				compute: ({ fallback, routes }) => ({ fallback: fallback ?? routes[0]?.path }),
 			},
 		)
 		this.#history = resolved.history
 		this.#base = resolved.base
-		this.#fallback = resolved.fallback ?? resolved.routes[0]?.path
+		this.#fallback = resolved.fallback
 		this.#guard = resolved.guard
 		this.#intercept = resolved.intercept
 		this.#error = resolved.error
@@ -191,9 +202,8 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		const superseding = ending || operation === 'navigate' || operation === 'land'
 		if (superseding) {
 			for (const waiting of this.#waiting) {
-				if (waiting.operation === 'navigate' || (ending && waiting.operation === 'start')) {
-					this.#waiting.delete(waiting)
-				}
+				const ended = waiting.operation === 'start' || waiting.operation === 'land'
+				if (waiting.operation === 'navigate' || (ending && ended)) this.#waiting.delete(waiting)
 			}
 		}
 		this.#waiting.add(request)
@@ -208,7 +218,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		this.#waiting.delete(request)
 		this.#running.add(request)
 		try {
-			this.#run(request)
+			this.#execute(request)
 			const lost = request.operation === 'settle' && !request.landed
 			if (!lost && this.#next() === undefined) this.#reconcile()
 		} finally {
@@ -227,7 +237,7 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		return undefined
 	}
 
-	#run(request: NavigatorRequest<Meta>): void {
+	#execute(request: NavigatorRequest<Meta>): void {
 		switch (request.operation) {
 			case 'start':
 				this.#open()

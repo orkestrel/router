@@ -171,22 +171,22 @@ describe('browser setup helpers', () => {
 
 	it.for(GUARDED_DRIVERS)(
 		'starts, creates, and reads navigators over a $name',
-		async ({ name, create, launch, startHistory, startHash, readState }) => {
+		async ({ name, create, launch, start, state }) => {
 			const pageNavigators: Array<NavigatorInterface<PageMeta>> = []
 			settleHistory('/a')
 			const launched = launch(pageNavigators, GUARD_ROUTES, { history: true })
 			launched.navigate('/b')
-			expect(readState()).toMatchObject({ index: 1 })
+			expect(state()).toMatchObject({ index: 1 })
 			// Only a `HistoryDriver` writes a state on the entry it pushes.
 			expect(window.history.state === null).toBe(name === 'NavigationDriver')
 			const created = create({ routes: GUARD_ROUTES, history: true })
 			created.navigate('/c')
 			expect(window.history.state === null).toBe(name === 'NavigationDriver')
 			created.destroy()
-			for (const begin of [startHistory, startHash]) {
+			for (const begin of [start.history, start.hash]) {
 				const guarded = await begin(pageNavigators, () => true, ['/b', '/c'])
 				expect(guarded.active?.path).toBe('/c')
-				expect(readState()).toMatchObject({ index: 2 })
+				expect(state()).toMatchObject({ index: 2 })
 				expect(window.history.state === null).toBe(name === 'NavigationDriver')
 				drainNavigators(pageNavigators)
 			}

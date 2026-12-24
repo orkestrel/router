@@ -17,8 +17,8 @@ import { parseNavigatorEntry } from '../parsers.js'
  * @remarks
  * - **Names.** Each entry the driver writes holds a {@link NavigatorEntry} as its `history.state`.
  *   `start` names an entry that holds none. A landed entry whose state is `null` gets its name when
- *   the driver's `place` has one and `history.length` changed since it was last read, which shows
- *   a link pushed the entry. `restore` moves between named entries of one `series` alone.
+ *   the driver's `place` has one and `history.length` fell or grew by one since it was last read,
+ *   as a link changes it. `restore` moves between named entries of one `series` alone.
  * - **Restores.** `restore` calls `history.go`, and a landing on the target ends it. A browser can
  *   count `go` from an entry a person reached meanwhile, so a landing at that distance from such
  *   an entry ends it too. A restore the browser drops ends after {@link TRAVERSAL_LIMIT}.
@@ -244,13 +244,15 @@ export class HistoryDriver implements NavigatorDriverInterface {
 		this.#emitter.emit('land', live)
 	}
 
-	// A traversal keeps `history.length`, so any change shows that a link pushed this entry.
+	// A traversal keeps `history.length` and one link adds at most one entry, so a larger growth shows
+	// a push the driver did not see.
 	#link(): NavigatorEntry | undefined {
 		if (window.history.state !== null || this.#flights.size > 0 || this.#writes.size > 0) {
 			return undefined
 		}
 		const last = this.#parse(this.#place)
-		if (last === undefined || window.history.length === this.#length) return undefined
+		const growth = window.history.length - this.#length
+		if (last === undefined || growth === 0 || growth > 1) return undefined
 		return { index: last.index + 1, series: last.series }
 	}
 

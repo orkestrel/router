@@ -21,6 +21,7 @@ import {
 	recordDriver,
 	refuseHistory,
 	refuseNavigation,
+	reserveHistory,
 	settleHistory,
 	startHistoryDriver,
 	traverseHistory,
@@ -346,6 +347,23 @@ describe('HistoryDriver', () => {
 			expect(recorder.calls).toEqual([['land', { id: undefined, href: `${origin}/a#x` }]])
 			expect(window.history.state).toBeNull()
 			expect(driver.restore(place)).toBe(false)
+		})
+
+		it('leaves the entry a Back reaches after three pushes no event reported unnamed', async () => {
+			// Each push adds to the length only below the browser's cap.
+			await reserveHistory(4)
+			const driver = startHistoryDriver(drivers)
+			// This push drops the entries `reserveHistory` left ahead.
+			driver.push(new URL('/b', origin))
+			const recorder = recordDriver(driver)
+			const { length } = window.history
+			for (const path of ['/c', '/d', '/e']) window.history.pushState(null, '', path)
+			expect(window.history.length).toBe(length + 3)
+			await traverseHistory(-1)
+			const landed = { id: undefined, href: `${origin}/d` }
+			expect(driver.place).toEqual(landed)
+			expect(window.history.state).toBeNull()
+			expect(recorder.calls).toEqual([['land', landed]])
 		})
 
 		it('reports no land when a listener of the naming write stops the driver', async () => {

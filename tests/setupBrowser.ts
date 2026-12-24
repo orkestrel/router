@@ -429,10 +429,13 @@ export interface GuardedDriver {
 	readonly over: string
 	readonly create: (options: NavigatorOptions<PageMeta>) => NavigatorInterface<PageMeta>
 	readonly launch: typeof startNavigator
-	readonly startHistory: typeof startGuardedHistory
-	readonly startHash: typeof startGuardedHash
+	/** Holds the function that starts a guarded navigator in each location mode. */
+	readonly start: {
+		readonly history: typeof startGuardedHistory
+		readonly hash: typeof startGuardedHash
+	}
 	/** Reads the state of the entry shown, whose `index` counts the entries from the one at `/a`. */
-	readonly readState: () => unknown
+	readonly state: () => unknown
 }
 
 /**
@@ -445,26 +448,27 @@ export const GUARDED_DRIVERS: readonly GuardedDriver[] = Object.freeze([
 		over: '',
 		create: (options) => createNavigator<PageMeta>(options),
 		launch: startNavigator,
-		startHistory: startGuardedHistory,
-		startHash: startGuardedHash,
-		readState: () => window.history.state,
+		start: { history: startGuardedHistory, hash: startGuardedHash },
+		state: () => window.history.state,
 	},
 	{
 		name: 'NavigationDriver',
 		over: ' over a NavigationDriver',
 		create: createNavigationNavigator,
 		launch: startNavigationNavigator,
-		startHistory: (navigators, guard, paths) =>
-			startGuardedHistory(navigators, guard, paths, startNavigationNavigator),
-		startHash: (navigators, guard, paths) =>
-			startGuardedHash(navigators, guard, paths, startNavigationNavigator),
+		start: {
+			history: (navigators, guard, paths) =>
+				startGuardedHistory(navigators, guard, paths, startNavigationNavigator),
+			hash: (navigators, guard, paths) =>
+				startGuardedHash(navigators, guard, paths, startNavigationNavigator),
+		},
 		// This driver writes no state, so the browser's own list gives the index.
-		readState: () => ({ index: readPosition('/a') }),
+		state: () => ({ index: readPosition('/a') }),
 	},
 ])
 
-/** Represents one location mode on one driver. */
-export interface GuardedRow extends GuardedDriver, GuardedMode {}
+/** Represents one location mode on one driver; `start` is the one of that mode. */
+export interface GuardedRow extends Omit<GuardedDriver, 'start'>, GuardedMode {}
 
 /** Lists each location mode on each driver, the default driver first. */
 export const GUARDED_ROWS: readonly GuardedRow[] = Object.freeze(
@@ -472,7 +476,7 @@ export const GUARDED_ROWS: readonly GuardedRow[] = Object.freeze(
 		GUARDED_MODES.map((row) => ({
 			...driver,
 			...row,
-			start: row.mode === 'history' ? driver.startHistory : driver.startHash,
+			start: driver.start[row.mode],
 		})),
 	),
 )

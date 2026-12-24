@@ -8,7 +8,7 @@ What does the `HistoryDriver` do when the browser shows an entry while the drive
 - `flight` is `out` from a `restore` that returned `true` to its `settle`.
 - `entry` is read from `history.state`. `expected` is the entry `place` names while `flight` is `none`, and an entry the restore can land on while it is `out`. `unnamed` is an entry whose state is `null`.
 - `address` compares the address shown with the address of `place`, and at an `expected` entry of a restore with the address of its target.
-- `length` is `changed` when `history.length` fell or grew by any size since the driver last read it.
+- `length` is `changed` when `history.length` fell by any size or grew by one since the driver last read it. A growth by more than one is on no row: the entry stays unnamed, which `HistoryDriver.test.ts` pins.
 - `stall` is `stalled` after a `restore` made at `place` returned `false` or settled `false`, until the driver reports the return to `place` or `place` changes.
 - Every subject has a named `place`. From an unnamed `place`, a landing on another unnamed entry at an equal address is not reported.
 - A landing at `place` itself during a restore is not reported, and the restore goes on.
@@ -36,7 +36,7 @@ What does the `HistoryDriver` do when the browser shows an entry while the drive
 | landing-2 | "none" | expected                    | different |         |         | reported | kept  | left  | A replaced address shows another place on one entry.               | holds |       |
 | landing-3 | "none" | other index \| other series |           |         |         | reported | kept  | left  | Another entry is another place, also at an equal address.          | holds |       |
 | landing-4 | "none" | unnamed                     |           | same    |         | reported | kept  | left  | A length that stays the same does not show where the entry stands. | holds |       |
-| landing-5 | "none" | unnamed                     |           | changed |         | reported | kept  | named | A length changed by any size shows that a link pushed the entry.   | holds |       |
+| landing-5 | "none" | unnamed                     |           | changed |         | reported | kept  | named | A length that fell or grew by one changed as a link changes it.    | holds |       |
 
 ## During a restore
 

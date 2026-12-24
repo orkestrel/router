@@ -1,9 +1,9 @@
-// Traces: src/browser/Navigator.ts:187-202
-// Traces: src/browser/Navigator.ts:205-228
-// Traces: src/browser/Navigator.ts:230-264
-// Traces: src/browser/Navigator.ts:271-305
-// Traces: src/browser/Navigator.ts:312-328
-// Traces: src/browser/Navigator.ts:345-381
+// Traces: src/browser/Navigator.ts:198-212
+// Traces: src/browser/Navigator.ts:215-238
+// Traces: src/browser/Navigator.ts:240-274
+// Traces: src/browser/Navigator.ts:281-315
+// Traces: src/browser/Navigator.ts:322-338
+// Traces: src/browser/Navigator.ts:355-391
 // Traces: src/browser/drivers/HistoryDriver.ts:96-127
 
 // The queue of `navigatorQueue` with one `stop` and one `start` in place of `destroy` and the
@@ -53,14 +53,14 @@ function supersede(): void {
 	if (state.outcome === 'waiting' || state.outcome === 'asked') state.outcome = 'ended'
 }
 
-// #discard: src/browser/Navigator.ts:312-318
+// #discard: src/browser/Navigator.ts:322-328
 function discard(): void {
 	if (state.pending === 'none') return
 	state.pending = 'none'
 	supersede()
 }
 
-// A superseding request enters: src/browser/Navigator.ts:187-202
+// A superseding request enters: src/browser/Navigator.ts:198-212
 function drop(ending: boolean): void {
 	if (state.waiting.includes('navigate')) supersede()
 	state.waiting = state.waiting.filter(
@@ -70,7 +70,7 @@ function drop(ending: boolean): void {
 	discard()
 }
 
-// #reconcile: src/browser/Navigator.ts:301-305
+// #reconcile: src/browser/Navigator.ts:311-315
 function reconcile(): void {
 	if (state.flight !== 'none' || !state.started || state.pending !== 'none') return
 	if (state.location === state.record) return
@@ -78,7 +78,7 @@ function reconcile(): void {
 	state.flights += 1
 }
 
-// #settle: src/browser/Navigator.ts:293-299
+// #settle: src/browser/Navigator.ts:303-309
 function end(landed: boolean): void {
 	state.flight = 'none'
 	state.flights -= 1
@@ -86,7 +86,7 @@ function end(landed: boolean): void {
 	state.turn = true
 }
 
-// #run, #open, and #close: src/browser/Navigator.ts:230-291
+// #execute, #open, and #close: src/browser/Navigator.ts:240-301
 function run(operation: 'start' | 'stop' | 'navigate'): void {
 	discard()
 	state.refused = 'none'
@@ -110,7 +110,7 @@ export function press(target: 'a' | 'b' | 'c'): void {
 	state.pressed = target
 }
 
-// #enter: src/browser/Navigator.ts:187-202; a call during a turn is one that a listener, a guard,
+// #enter: src/browser/Navigator.ts:198-212; a call during a turn is one that a listener, a guard,
 // or an error handler makes.
 export function call(operation: 'start' | 'stop' | 'navigate'): void {
 	if (operation === 'navigate') {
@@ -131,7 +131,7 @@ export function call(operation: 'start' | 'stop' | 'navigate'): void {
 	state.turn = true
 }
 
-// One step of #drain: src/browser/Navigator.ts:205-228, the next request that can run, or the end
+// One step of #drain: src/browser/Navigator.ts:215-238, the next request that can run, or the end
 // of the turn.
 export function ask(): void {
 	if (!state.turn) return
@@ -146,7 +146,7 @@ export function ask(): void {
 	run(next)
 }
 
-// #ask, `judge`, and #commit: src/browser/Navigator.ts:345-381
+// #ask, `judge`, and #commit: src/browser/Navigator.ts:355-391
 export function answer(verdict: 'allow' | 'refuse'): void {
 	const asked = state.pending
 	if (state.turn || asked === 'none') return

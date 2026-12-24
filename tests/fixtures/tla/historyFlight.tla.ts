@@ -2,7 +2,7 @@
 // Traces: src/browser/drivers/HistoryDriver.ts:193-204
 // Traces: src/browser/drivers/HistoryDriver.ts:213-221
 // Traces: src/browser/drivers/HistoryDriver.ts:223-245
-// Traces: src/browser/drivers/HistoryDriver.ts:257-269
+// Traces: src/browser/drivers/HistoryDriver.ts:259-271
 
 // Four entries of one series, 0 to 3; each restore targets entry 2, and a person presses two times.
 // `stray` is the `go` of a restore a person's press ended first. `stalled` is a `place` a lost
@@ -37,7 +37,7 @@ const state: HistoryFlightState = {
 	stray: 0,
 }
 
-// #finish and #settle: src/browser/drivers/HistoryDriver.ts:213-221, 257-269
+// #finish and #settle: src/browser/drivers/HistoryDriver.ts:213-221, 259-271
 function settle(landed: boolean): void {
 	if (state.go === 'pending') state.stray = state.offset
 	state.stalled = !landed
