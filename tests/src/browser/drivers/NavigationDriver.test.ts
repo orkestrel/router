@@ -255,6 +255,35 @@ describe('NavigationDriver', () => {
 			expect(recorder.calls).toEqual([['land', { id, href: `${origin}/a#x` }]])
 		})
 
+		it('reads a hashchange that carries no newURL or the address shown', () => {
+			const driver = startNavigationDriver(drivers)
+			const recorder = recordDriver(driver)
+			const { id } = driver.place
+			window.history.replaceState(null, '', '#x')
+			window.dispatchEvent(new Event('hashchange'))
+			window.history.replaceState(null, '', '#y')
+			window.dispatchEvent(new HashChangeEvent('hashchange', { newURL: `${origin}/a#y` }))
+			expect(recorder.calls).toEqual([
+				['land', { id, href: `${origin}/a#x` }],
+				['land', { id, href: `${origin}/a#y` }],
+			])
+		})
+
+		it('reports nothing for a hashchange whose newURL a consumer has pushed past', async () => {
+			const driver = startNavigationDriver(drivers)
+			const landed = driver.push(new URL('/a#b', origin))
+			driver.push(new URL('/a#c', origin))
+			const recorder = recordDriver(driver)
+			driver.emitter.once('land', () => window.history.pushState(null, '', '#e'))
+			const changed = waitForHistory('hashchange')
+			window.history.back()
+			const [event] = await changed
+			expect(event).toHaveProperty('newURL', `${origin}/a#b`)
+			expect(window.location.hash).toBe('#e')
+			expect(recorder.calls).toEqual([['land', landed]])
+			expect(driver.place).toEqual(landed)
+		})
+
 		it('ignores a hashchange during a restore', async () => {
 			const driver = startNavigationDriver(drivers)
 			const { place } = driver
@@ -312,11 +341,12 @@ describe('NavigationDriver', () => {
 		})
 
 		it.for([null, { foreign: true }])(
-			'leaves an entry another writer pushed with the state %o',
+			'leaves a reported entry another writer pushed with the state %o',
 			async (state) => {
 				const driver = startNavigationDriver(drivers)
 				const { place } = driver
 				window.history.pushState(state, '', '/e')
+				window.dispatchEvent(new PopStateEvent('popstate'))
 				const recorder = recordDriver(driver)
 				const arrived = waitForHistory('popstate')
 				expect(driver.restore(place)).toBe(true)
@@ -326,6 +356,47 @@ describe('NavigationDriver', () => {
 				expect(driver.place).toEqual(place)
 			},
 		)
+
+		it.for([null, { foreign: true }])(
+			'refuses to leave an unreported entry with the state %o, and settles with true one time on the return to place',
+			async (state) => {
+				const driver = startNavigationDriver(drivers)
+				const { place } = driver
+				const refused = driver.push(new URL('/b', origin))
+				window.history.pushState(state, '', '/e')
+				const recorder = recordDriver(driver)
+				expect(driver.restore(place)).toBe(false)
+				await waitForDelay()
+				expect(window.location.pathname).toBe('/e')
+				expect(recorder.calls).toEqual([])
+				await traverseHistory(-1)
+				window.dispatchEvent(new PopStateEvent('popstate'))
+				expect(recorder.calls).toEqual([['settle', true]])
+				expect(driver.place).toEqual(refused)
+				const arrived = waitForHistory('popstate')
+				expect(driver.restore(place)).toBe(true)
+				await arrived
+				await waitForDelay()
+				expect(recorder.calls).toEqual([
+					['settle', true],
+					['settle', true],
+				])
+				expect(driver.place).toEqual(place)
+			},
+		)
+
+		it('leaves the entry place names when a consumer replaced its address', async () => {
+			const driver = startNavigationDriver(drivers)
+			const { place } = driver
+			driver.push(new URL('/b', origin))
+			window.history.replaceState(null, '', '/e')
+			const recorder = recordDriver(driver)
+			const arrived = waitForHistory('popstate')
+			expect(driver.restore(place)).toBe(true)
+			await arrived
+			expect(recorder.calls).toEqual([['settle', true]])
+			expect(window.location.href).toBe(place.href)
+		})
 
 		it('returns false for a place it cannot reach', () => {
 			const driver = startNavigationDriver(drivers)
@@ -367,9 +438,27 @@ describe('NavigationDriver', () => {
 			expect(performance.now() - begun).toBeLessThan(TRAVERSAL_LIMIT / 2)
 			expect(recorder.calls).toEqual([['settle', false]])
 			expect(driver.place).toEqual(place)
-			const arrived = waitForHistory('popstate')
-			expect(driver.restore(place)).toBe(true)
-			await arrived
+			expect(driver.restore(place)).toBe(false)
+			await traverseHistory(-1)
+			window.dispatchEvent(new PopStateEvent('popstate'))
+			expect(recorder.calls).toEqual([
+				['settle', false],
+				['settle', true],
+			])
+			expect(window.location.href).toBe(place.href)
+		})
+
+		it('settles with true on the return to place after a restore the browser rejected', async () => {
+			const driver = startNavigationDriver(drivers)
+			const forward = driver.push(new URL('/b', origin))
+			await traverseHistory(-1)
+			const recorder = recordDriver(driver)
+			expect(driver.restore({ id: forward?.id, href: `${origin}/b` })).toBe(true)
+			window.history.pushState(null, '', '/e')
+			await waitForCondition('the restore ends', () => recorder.count > 0, {
+				budget: TRAVERSAL_LIMIT,
+			})
+			await traverseHistory(-1)
 			expect(recorder.calls).toEqual([
 				['settle', false],
 				['settle', true],
@@ -522,6 +611,21 @@ describe('NavigationDriver', () => {
 			expect(driver.place).toEqual(place)
 			await traverseHistory(1)
 			expect(recorder.calls).toEqual([['land', pushed]])
+		})
+
+		it('reports no return to a refused place after stop, nor after a second start', async () => {
+			const driver = startNavigationDriver(drivers)
+			const { place } = driver
+			const refused = driver.push(new URL('/b', origin))
+			window.history.pushState(null, '', '/e')
+			const recorder = recordDriver(driver)
+			expect(driver.restore(place)).toBe(false)
+			driver.stop()
+			await traverseHistory(-1)
+			driver.start()
+			window.dispatchEvent(new PopStateEvent('popstate'))
+			expect(recorder.calls).toEqual([])
+			expect(driver.place).toEqual(refused)
 		})
 
 		it('reports the settle of a restore after stop and no land', async () => {

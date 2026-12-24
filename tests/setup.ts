@@ -1050,17 +1050,19 @@ export function measureMatchCost(
 
 // ── Navigator matrix verification catalogs ────────────────────────────────────
 //
-// Hot-path runtime state representation in `src/browser/Navigator.ts` stays untouched; these
-// frozen catalogs back `tests/fixtures/matrices/navigator.md` in `tests/tree.test.ts` and
-// `tests/src/browser/integration.test.ts`.
+// These frozen catalogs back `tests/fixtures/matrices/navigator.md` in `tests/tree.test.ts` and
+// `tests/src/browser/integration.test.ts`. A state joins the phase, `started`, and `guarding` of
+// one `NavigatorState`.
 
 /** Lists every lifecycle state of the browser `Navigator` state machine. */
 export const NAVIGATOR_STATES = Object.freeze([
 	'idle',
 	'idle-guarding',
+	'idle-restoring',
 	'listening',
 	'guarding',
 	'restoring',
+	'restoring-guarding',
 	'destroyed',
 ] as const)
 
@@ -1076,6 +1078,8 @@ export const NAVIGATOR_EVENTS = Object.freeze([
 	'verdict-allow',
 	'verdict-veto',
 	'guard-throw',
+	'settle-landed',
+	'settle-lost',
 	'destroy',
 ] as const)
 
@@ -1091,16 +1095,16 @@ export const NAVIGATOR_MATCHES = Object.freeze(['hit', 'miss'] as const)
 /** Lists the navigation initiation sources modeled by `navigator.md`. */
 export const NAVIGATOR_SOURCES = Object.freeze(['request', 'browser'] as const)
 
-/** Lists whether a restore can leave the landed history entry. */
-export const NAVIGATOR_INDEXED = Object.freeze(['indexed', 'unindexed'] as const)
+/** Lists where the driver stands against the place of the navigator's record. */
+export const NAVIGATOR_PLACES = Object.freeze(['record', 'elsewhere'] as const)
 
 /** Lists the spoken-rationale grounding pairs checked against `navigator.md`. */
 export const NAVIGATOR_SPOKEN: ReadonlyArray<
 	readonly [pattern: RegExp, fields: readonly string[]]
 > = Object.freeze([
 	[/\bdestroyed\b/iu, ['from']],
-	[/\brestore\b/iu, ['from', 'indexed']],
-	[/\bindexed\b/iu, ['indexed']],
+	[/\brestore\b/iu, ['from', 'place']],
+	[/\bplace\b/iu, ['place']],
 	[/\bguard\b/iu, ['from', 'event', 'guard']],
 	[/\bmiss\b/iu, ['match']],
 ])
@@ -1108,13 +1112,13 @@ export const NAVIGATOR_SPOKEN: ReadonlyArray<
 /**
  * Builds the guard combinations checked across every `(state × event)` cell of `navigator.md`.
  *
- * @returns Exhaustive `(guard × match × source × indexed)` assignments
+ * @returns Exhaustive `(guard × match × source × place)` assignments
  */
 export function buildNavigatorTransitionGuards(): readonly MatrixSubject[] {
 	return NAVIGATOR_GUARDS.flatMap((guard) =>
 		NAVIGATOR_MATCHES.flatMap((match) =>
 			NAVIGATOR_SOURCES.flatMap((source) =>
-				NAVIGATOR_INDEXED.map((indexed) => ({ guard, match, source, indexed })),
+				NAVIGATOR_PLACES.map((place) => ({ guard, match, source, place })),
 			),
 		),
 	)
@@ -1128,6 +1132,7 @@ export const LANDING_AXES = Object.freeze({
 	entry: Object.freeze(['expected', 'other index', 'other series', 'unnamed'] as const),
 	address: Object.freeze(['equal', 'different'] as const),
 	length: Object.freeze(['same', 'changed'] as const),
+	stall: Object.freeze(['clear', 'stalled'] as const),
 })
 
 /** Lists the spoken-rationale grounding pairs checked against `landing.md`. */
@@ -1137,4 +1142,5 @@ export const LANDING_SPOKEN: ReadonlyArray<readonly [pattern: RegExp, fields: re
 		[/\blength\b/iu, ['length']],
 		[/\breplaced address\b/iu, ['address']],
 		[/\banother entry\b/iu, ['entry']],
+		[/\bstall(?:ed)?\b/iu, ['stall']],
 	])

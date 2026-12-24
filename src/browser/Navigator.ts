@@ -1,24 +1,36 @@
 import type {
-	NavigatorEntry,
+	NavigatorDriverInterface,
 	NavigatorEventMap,
 	NavigatorInterface,
 	NavigatorOptions,
+	NavigatorPlace,
+	NavigatorRecord,
+	NavigatorRequest,
+	NavigatorState,
 } from './types.js'
 import type { AbortInterface } from '@orkestrel/abort'
 import type { EmitterErrorHandler, EmitterInterface } from '@orkestrel/emitter'
-import type { RouterInterface, RouterMatch } from '@src/core'
+import type { RouteEntry, RouterInterface, RouterMatch } from '@src/core'
 import { createAbort } from '@orkestrel/abort'
 import { Emitter } from '@orkestrel/emitter'
 import {
 	ContractError,
+	defaultOption,
+	isArray,
+	isBoolean,
 	isFunction,
-	isInteger,
-	isRecord,
+	isObject,
 	isString,
+	lazyOption,
+	optionFaultToError,
+	optionalOption,
+	pickDefined,
 	preview,
-	refuseValue,
+	requiredOption,
+	resolveOptions,
 } from '@orkestrel/contract'
 import { createRouter, joinPaths } from '@src/core'
+import { HistoryDriver } from './drivers/HistoryDriver.js'
 import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers.js'
 
 /**
@@ -35,19 +47,16 @@ import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers
  *   `Dispatcher` composes, keyed for dedup by its {@link canonicalizePath}.
  * - **Resolve pipeline.** Read the `/`-prefixed path ({@link resolveLocationPath}), match it
  *   through the router, and on a miss match the `fallback`. A fallback that also misses leaves
- *   `active` `undefined`, emits nothing, and aborts any pending navigation.
+ *   `active` `undefined`, emits nothing, and aborts the pending guard.
  * - **The guard runs before the URL moves.** `navigate` and an intercepted link ask the guard
- *   first, and only an allowed navigation pushes the entry (or the hash) and commits.
- * - **A veto after the browser moved the URL.** On a `popstate` or `hashchange` veto, the
- *   navigator restores the entry `active` describes with `navigation.traverseTo`, one restore at a
- *   time, and a `navigate` made meanwhile waits for the restore to end. Without
- *   `window.navigation` it restores with `history.go`, when both entries carry one `series` of the
- *   {@link NavigatorEntry} it writes into `history.state`; any other entry leaves the location
- *   where the browser put it.
- * - **Pending navigations.** Each navigation holds an `@orkestrel/abort` handle until its verdict
- *   arrives; a newer navigation, `stop`, and `destroy` abort every pending handle.
- * - **Re-entrancy.** A `navigate` called during a `navigate` emission runs in a microtask after
- *   the emission, unless a later navigation supersedes it first.
+ *   first, and only an allowed one pushes its entry and commits.
+ * - **One queue.** Each call, landing, verdict, and restore end is a {@link NavigatorRequest}. A
+ *   request made while another runs, runs after it, before the outer call returns.
+ * - **Pending guard.** A `navigate`, a landing, `stop`, and `destroy` abort it and drop each
+ *   waiting `navigate`; `stop` and `destroy` also drop a waiting `start`.
+ * - **Restores.** When the queue empties and the driver shows another place than the one `active`
+ *   describes, the navigator asks the driver to restore that place, one restore at a time. `start`
+ *   and `navigate` wait for the restore to end. A lost restore is not repeated by its own end.
  * - **After `destroy`.** `start` and `navigate` do nothing.
  *
  * @example
@@ -59,70 +68,88 @@ import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers
  * 	],
  * })
  * navigator.emitter.on('navigate', (match) => (document.title = match.meta.title))
- * navigator.start() // resolves the current hash now, and on every hashchange
+ * navigator.start() // resolves the current hash now, and on every landing
  * navigator.navigate('/tokens')
  * ```
  */
 export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	readonly #router: RouterInterface<Meta>
 	readonly #emitter: Emitter<NavigatorEventMap<Meta>>
+	readonly #driver: NavigatorDriverInterface
 	readonly #history: boolean
 	readonly #base: string | undefined
 	readonly #fallback: string | undefined
 	readonly #guard: NavigatorOptions<Meta>['guard']
 	readonly #error: EmitterErrorHandler | undefined
 	readonly #intercept: boolean
-	readonly #listener: () => void
 	readonly #clickListener: (event: MouseEvent) => void
 	readonly #pending = new Set<AbortInterface>()
-	readonly #emissions = new Set<AbortInterface>()
-	#active: RouterMatch<Meta> | undefined
-	#entry: NavigatorEntry | undefined
-	#key: string | undefined
-	#seen: string | undefined
-	#address: string | undefined
-	#restoring: string | undefined
-	#queued: string | undefined
-	#starting = false
-	#rewinding: (NavigatorEntry & { readonly offset: number }) | undefined
-	#started = false
+	readonly #waiting = new Set<NavigatorRequest<Meta>>()
+	readonly #running = new Set<NavigatorRequest<Meta>>()
+	#state: NavigatorState = { phase: 'idle' }
+	#record: NavigatorRecord<Meta> = { match: undefined, place: { id: undefined, href: '' } }
 
 	constructor(options: NavigatorOptions<Meta>) {
-		refuseValue(
-			options.guard,
-			(value): value is NavigatorOptions<Meta>['guard'] => value === undefined || isFunction(value),
-			'Navigator',
-			{ path: ['options', 'guard'], limit: 'function or undefined', code: 'literal' },
+		const resolved = resolveOptions(
+			options,
+			{
+				routes: requiredOption(
+					(value): value is ReadonlyArray<RouteEntry<Meta>> => isArray(value),
+					{ limit: 'an array of route entries' },
+				),
+				history: defaultOption(isBoolean, false, { limit: 'boolean or undefined' }),
+				base: optionalOption(isString, { limit: 'string or undefined' }),
+				fallback: optionalOption(isString, { limit: 'string or undefined' }),
+				guard: optionalOption(
+					(value): value is NonNullable<NavigatorOptions<Meta>['guard']> => isFunction(value),
+					{ limit: 'function or undefined' },
+				),
+				intercept: defaultOption(isBoolean, false, { limit: 'boolean or undefined' }),
+				driver: lazyOption(
+					(value): value is NavigatorDriverInterface => isObject(value),
+					() => new HistoryDriver(),
+					{ limit: 'a navigator driver or undefined' },
+				),
+				sensitive: optionalOption(isBoolean, { limit: 'boolean or undefined' }),
+				on: optionalOption(
+					(value): value is NonNullable<NavigatorOptions<Meta>['on']> => isObject(value),
+					{ limit: 'an object of listeners or undefined' },
+				),
+				error: optionalOption((value): value is EmitterErrorHandler => isFunction(value), {
+					limit: 'function or undefined',
+				}),
+			},
+			{
+				door: 'Navigator',
+				path: ['options'],
+				refuse: (fault) => {
+					const error = optionFaultToError(fault, 'Navigator')
+					if (fault.reason !== 'invalid') return error
+					return new ContractError(error.message, {
+						code: 'literal',
+						...pickDefined({ context: error.context }),
+					})
+				},
+			},
 		)
-		refuseValue(
-			options.fallback,
-			(value): value is string | undefined => value === undefined || isString(value),
-			'Navigator',
-			{ path: ['options', 'fallback'], limit: 'string or undefined', code: 'literal' },
+		this.#history = resolved.history
+		this.#base = resolved.base
+		this.#fallback = resolved.fallback ?? resolved.routes[0]?.path
+		this.#guard = resolved.guard
+		this.#intercept = resolved.intercept
+		this.#error = resolved.error
+		this.#emitter = new Emitter<NavigatorEventMap<Meta>>(
+			pickDefined({ on: resolved.on, error: resolved.error }),
 		)
-		refuseValue(
-			options.base,
-			(value): value is string | undefined => value === undefined || isString(value),
-			'Navigator',
-			{ path: ['options', 'base'], limit: 'string or undefined', code: 'literal' },
-		)
-		this.#history = options.history ?? false
-		this.#base = options.base
-		this.#intercept = options.intercept ?? false
-		this.#guard = options.guard
-		this.#error = options.error
-		this.#emitter = new Emitter<NavigatorEventMap<Meta>>({
-			...(options.on === undefined ? {} : { on: options.on }),
-			...(options.error === undefined ? {} : { error: options.error }),
-		})
 		this.#router = createRouter<Meta>({
-			entries: options.routes,
-			...(options.sensitive === undefined ? {} : { sensitive: options.sensitive }),
+			entries: resolved.routes,
+			...pickDefined({ sensitive: resolved.sensitive }),
 			key: computeNavigationKey,
 		})
-		this.#fallback = options.fallback ?? options.routes[0]?.path
-		this.#listener = this.#arrive.bind(this)
 		this.#clickListener = this.#intercepted.bind(this)
+		this.#driver = resolved.driver
+		this.#driver.emitter.on('land', (place) => this.#enter({ operation: 'land', place }))
+		this.#driver.emitter.on('settle', (landed) => this.#enter({ operation: 'settle', landed }))
 	}
 
 	get router(): RouterInterface<Meta> {
@@ -134,129 +161,223 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 	}
 
 	get active(): RouterMatch<Meta> | undefined {
-		return this.#active
+		return this.#record.match
 	}
 
 	start(): void {
-		if (this.#started || this.#emitter.destroyed) return
-		this.#started = true
-		if (!this.#history) {
-			window.addEventListener('hashchange', this.#listener)
-		} else {
-			window.addEventListener('popstate', this.#listener)
-			if (this.#intercept) document.addEventListener('click', this.#clickListener)
-		}
-		if (this.#restoring !== undefined) {
-			this.#supersede()
-			this.#starting = true
-			return
-		}
-		this.#open()
+		this.#enter({ operation: 'start' })
 	}
 
 	stop(): void {
-		this.#supersede()
-		if (!this.#started) return
-		this.#started = false
-		if (!this.#history) {
-			window.removeEventListener('hashchange', this.#listener)
-		} else {
-			window.removeEventListener('popstate', this.#listener)
-			if (this.#intercept) document.removeEventListener('click', this.#clickListener)
-		}
-		this.#starting = false
-		this.#rewinding = undefined
+		this.#enter({ operation: 'stop' })
 	}
 
 	navigate(path: string): void {
-		if (this.#emitter.destroyed) return
-		const url = this.#target(path)
-		if (this.#emissions.size > 0) {
-			this.#defer(path)
-			return
-		}
-		const to = this.#lookup(url)
-		this.#supersede()
-		if (this.#restoring !== undefined) {
-			this.#queued = path
-			return
-		}
-		const handle = createAbort()
-		const guard = this.#guard
-		if (to === undefined || guard === undefined) {
-			this.#advance(to, url, handle)
-			return
-		}
-		this.#pending.add(handle)
-		void this.#request(guard, to, this.#active, url, handle)
+		if (this.#state.phase === 'destroyed') return
+		this.#enter({ operation: 'navigate', url: this.#target(path) })
 	}
 
 	destroy(): void {
-		this.stop()
-		this.#emitter.destroy()
+		this.#enter({ operation: 'destroy' })
 	}
 
 	// === Private
 
-	// `hashchange` is a queued event, so it reads the entry shown when it runs: the entry decides.
-	#arrive(): void {
-		const key = this.#locate()
-		if (key === undefined) {
-			this.#rewound()
-		} else if (key === this.#restoring) {
-			this.#mark()
-		} else if (key === this.#seen && window.location.href === this.#address) {
-			this.#settle()
-		} else {
-			this.#resolve(this.#position())
+	// The request joins the queue before the abort, because an abort listener can enter another.
+	#enter(request: NavigatorRequest<Meta>): void {
+		if (this.#state.phase === 'destroyed') return
+		const { operation } = request
+		const ending = operation === 'stop' || operation === 'destroy'
+		const superseding = ending || operation === 'navigate' || operation === 'land'
+		if (superseding) {
+			for (const waiting of this.#waiting) {
+				if (waiting.operation === 'navigate' || (ending && waiting.operation === 'start')) {
+					this.#waiting.delete(waiting)
+				}
+			}
+		}
+		this.#waiting.add(request)
+		if (superseding) this.#discard()
+		if (this.#running.size === 0) this.#drain()
+	}
+
+	// The restore begins while the request still runs, so a call made inside it waits.
+	#drain(): void {
+		const request = this.#next()
+		if (request === undefined) return
+		this.#waiting.delete(request)
+		this.#running.add(request)
+		try {
+			this.#run(request)
+			const lost = request.operation === 'settle' && !request.landed
+			if (!lost && this.#next() === undefined) this.#reconcile()
+		} finally {
+			this.#running.delete(request)
+			this.#drain()
 		}
 	}
 
-	// Without an entry key, a landing on the active entry or where the outstanding `go` leads is its
-	// own. A browser can count `go` from the entry shown when it runs, so any other landing in the
-	// series moves the entry it leads to.
-	#rewound(): void {
-		const landed = this.#position()
-		const rewinding = this.#rewinding
-		this.#rewinding = undefined
-		if (rewinding !== undefined && landed?.series === rewinding.series) {
-			if (landed.index === rewinding.index || landed.index === this.#entry?.index) {
-				this.#settle()
-				return
-			}
-			this.#rewinding = { ...rewinding, index: landed.index + rewinding.offset }
+	#next(): NavigatorRequest<Meta> | undefined {
+		const { phase } = this.#state
+		if (phase === 'destroyed') return undefined
+		for (const request of this.#waiting) {
+			const held = request.operation === 'start' || request.operation === 'navigate'
+			if (phase !== 'restoring' || !held) return request
 		}
-		this.#resolve(landed)
+		return undefined
+	}
+
+	#run(request: NavigatorRequest<Meta>): void {
+		switch (request.operation) {
+			case 'start':
+				this.#open()
+				return
+			case 'stop':
+				this.#close()
+				return
+			case 'destroy':
+				this.#close()
+				this.#state = { phase: 'destroyed' }
+				this.#waiting.clear()
+				this.#driver.destroy()
+				this.#emitter.destroy()
+				return
+			case 'navigate':
+				this.#discard()
+				this.#request(request.url)
+				return
+			case 'land':
+				if (!this.#started()) return
+				this.#discard()
+				if (!this.#shows(request.place)) this.#resolve(request.place)
+				return
+			case 'judge':
+				if (!this.#pending.delete(request.handle)) return
+				this.#release()
+				if (!request.allowed) return
+				if (request.target instanceof URL) this.#push(request.match, request.target)
+				else this.#commit(request.match, request.target)
+				return
+			case 'settle':
+				this.#settle()
+		}
+	}
+
+	#started(): boolean {
+		const state = this.#state
+		return state.phase === 'listening' || ('started' in state && state.started)
 	}
 
 	#open(): void {
-		if (this.#position() === undefined) {
-			window.history.replaceState({ index: 0, series: crypto.randomUUID() }, '')
+		if (this.#started()) return
+		this.#discard()
+		this.#state = { phase: 'listening' }
+		this.#driver.start()
+		if (this.#history && this.#intercept) {
+			document.addEventListener('click', this.#clickListener)
 		}
-		this.#resolve(this.#position())
+		this.#resolve(this.#driver.place)
 	}
 
-	// Resolve the location the browser already shows; `landed` is that entry.
-	#resolve(landed: NavigatorEntry | undefined): void {
-		const to = this.#lookup(window.location)
-		const key = this.#locate()
-		this.#supersede()
-		this.#starting = false
-		this.#mark()
-		if (to === undefined) {
-			this.#miss(landed, key)
-			this.#settle()
-			return
+	#close(): void {
+		this.#discard()
+		if (!this.#started()) return
+		this.#state =
+			this.#state.phase === 'restoring'
+				? { phase: 'restoring', started: false, guarding: false }
+				: { phase: 'idle' }
+		this.#driver.stop()
+		document.removeEventListener('click', this.#clickListener)
+	}
+
+	#settle(): void {
+		const state = this.#state
+		if (state.phase !== 'restoring') return
+		this.#state = state.guarding
+			? { phase: 'guarding', started: state.started }
+			: { phase: state.started ? 'listening' : 'idle' }
+	}
+
+	#reconcile(): void {
+		if (this.#state.phase !== 'listening' || this.#shows(this.#driver.place)) return
+		if (!this.#driver.restore(this.#record.place)) return
+		this.#state = { phase: 'restoring', started: true, guarding: false }
+	}
+
+	#shows(place: NavigatorPlace): boolean {
+		const recorded = this.#record.place
+		return place.id === recorded.id && place.href === recorded.href
+	}
+
+	#discard(): void {
+		for (const handle of this.#pending) {
+			this.#pending.delete(handle)
+			this.#release()
+			handle.abort()
 		}
-		const handle = createAbort()
+	}
+
+	// Leaves the phase that held a pending verdict.
+	#release(): void {
+		const state = this.#state
+		if (state.phase === 'guarding') {
+			this.#state = { phase: state.started ? 'listening' : 'idle' }
+		} else if (state.phase === 'restoring') {
+			this.#state = { phase: 'restoring', started: state.started, guarding: false }
+		}
+	}
+
+	#request(url: URL): void {
+		const match = this.#lookup(url)
 		const guard = this.#guard
-		if (guard === undefined) {
-			this.#commit(to, landed, key, handle)
-			this.#settle()
-			return
-		}
+		if (match === undefined || guard === undefined) this.#push(match, url)
+		else void this.#ask(guard, match, url)
+	}
+
+	#resolve(place: NavigatorPlace): void {
+		const match = this.#lookup(new URL(place.href))
+		const guard = this.#guard
+		if (match === undefined || guard === undefined) this.#commit(match, place)
+		else void this.#ask(guard, match, place)
+	}
+
+	// Nothing stands between the verdict and its request, so a later call cannot come between them.
+	async #ask(
+		guard: NonNullable<NavigatorOptions<Meta>['guard']>,
+		match: RouterMatch<Meta>,
+		target: URL | NavigatorPlace,
+	): Promise<void> {
+		const handle = createAbort()
+		const state = this.#state
 		this.#pending.add(handle)
-		void this.#arrival(guard, to, this.#active, landed, key, handle)
+		this.#state =
+			state.phase === 'restoring'
+				? { phase: 'restoring', started: state.started, guarding: true }
+				: { phase: 'guarding', started: state.phase === 'listening' }
+		try {
+			const allowed = await guard(match, this.#record.match, handle.signal)
+			if (handle.signal.aborted) return
+			this.#enter({ operation: 'judge', allowed, match, target, handle })
+		} catch (error) {
+			if (handle.signal.aborted) return
+			this.#surface(error)
+			this.#enter({ operation: 'judge', allowed: false, match, target, handle })
+		}
+	}
+
+	// A hash navigation to the hash shown keeps its entry when the driver's place shows that address.
+	#push(match: RouterMatch<Meta> | undefined, url: URL): void {
+		const kept =
+			!this.#history &&
+			url.hash === window.location.hash &&
+			this.#driver.place.href === window.location.href
+		const written = kept ? this.#driver.place : this.#driver.push(url)
+		if (written !== undefined) this.#commit(match, written)
+	}
+
+	#commit(match: RouterMatch<Meta> | undefined, place: NavigatorPlace): void {
+		this.#record = { match, place }
+		if (match !== undefined) this.#emitter.emit('navigate', match)
 	}
 
 	// The browser's own parser builds the destination, so the text matched here is the text
@@ -279,182 +400,6 @@ export class Navigator<Meta> implements NavigatorInterface<Meta> {
 		const hit = path === undefined ? undefined : this.#router.match(path)
 		if (hit !== undefined || this.#fallback === undefined) return hit
 		return this.#router.match(this.#fallback)
-	}
-
-	// A hash navigation to the hash the location shows keeps its entry, and a push from an entry
-	// the navigator did not write writes none.
-	#push(url: URL): NavigatorEntry | undefined {
-		const current = this.#position()
-		this.#rewinding = undefined
-		if (!this.#history && url.hash === window.location.hash) {
-			this.#mark()
-			return current
-		}
-		const next = current === undefined ? undefined : { ...current, index: current.index + 1 }
-		window.history.pushState(next ?? null, '', this.#history ? url.href : url.hash)
-		this.#mark()
-		return next
-	}
-
-	// Push an entry and commit it. `pushState` fires `currententrychange` before it returns, so the
-	// handle joins the emissions first, and a `navigate` made there defers.
-	#advance(to: RouterMatch<Meta> | undefined, url: URL, handle: AbortInterface): void {
-		this.#emissions.add(handle)
-		try {
-			const entry = this.#push(url)
-			if (to === undefined) this.#miss(entry, this.#locate())
-			else this.#commit(to, entry, this.#locate(), handle)
-		} finally {
-			this.#emissions.delete(handle)
-		}
-	}
-
-	// `replaceState` and `location.replace` keep the key, so the address stands beside it.
-	#mark(): void {
-		this.#seen = this.#locate()
-		this.#address = window.location.href
-	}
-
-	#locate(): string | undefined {
-		const navigation: Navigation | undefined = window.navigation
-		return navigation?.currentEntry?.key
-	}
-
-	#position(): NavigatorEntry | undefined {
-		const state: unknown = window.history.state
-		if (!isRecord(state) || !isInteger(state.index) || !isString(state.series)) return undefined
-		return { index: state.index, series: state.series }
-	}
-
-	#commit(
-		to: RouterMatch<Meta>,
-		entry: NavigatorEntry | undefined,
-		key: string | undefined,
-		handle: AbortInterface,
-	): void {
-		this.#active = to
-		this.#entry = entry
-		this.#key = key
-		this.#emissions.add(handle)
-		this.#emitter.emit('navigate', to)
-		this.#emissions.delete(handle)
-	}
-
-	#miss(entry: NavigatorEntry | undefined, key: string | undefined): void {
-		this.#active = undefined
-		this.#entry = entry
-		this.#key = key
-	}
-
-	#defer(path: string): void {
-		this.#supersede()
-		const handle = createAbort()
-		this.#pending.add(handle)
-		queueMicrotask(() => {
-			if (handle.signal.aborted) return
-			this.#pending.delete(handle)
-			this.navigate(path)
-		})
-	}
-
-	#supersede(): void {
-		this.#queued = undefined
-		for (const handle of this.#pending) {
-			this.#pending.delete(handle)
-			handle.abort()
-		}
-	}
-
-	async #request(
-		guard: NonNullable<NavigatorOptions<Meta>['guard']>,
-		to: RouterMatch<Meta>,
-		from: RouterMatch<Meta> | undefined,
-		url: URL,
-		handle: AbortInterface,
-	): Promise<void> {
-		const allowed = await this.#judge(guard, to, from, handle.signal)
-		if (handle.signal.aborted) return
-		this.#pending.delete(handle)
-		if (allowed) this.#advance(to, url, handle)
-		else this.#settle()
-	}
-
-	async #arrival(
-		guard: NonNullable<NavigatorOptions<Meta>['guard']>,
-		to: RouterMatch<Meta>,
-		from: RouterMatch<Meta> | undefined,
-		landed: NavigatorEntry | undefined,
-		key: string | undefined,
-		handle: AbortInterface,
-	): Promise<void> {
-		const allowed = await this.#judge(guard, to, from, handle.signal)
-		if (handle.signal.aborted) return
-		this.#pending.delete(handle)
-		if (allowed) this.#commit(to, landed, key, handle)
-		this.#settle()
-	}
-
-	async #judge(
-		guard: NonNullable<NavigatorOptions<Meta>['guard']>,
-		to: RouterMatch<Meta>,
-		from: RouterMatch<Meta> | undefined,
-		signal: AbortSignal,
-	): Promise<boolean> {
-		try {
-			return await guard(to, from, signal)
-		} catch (error) {
-			if (!signal.aborted) this.#surface(error)
-			return false
-		}
-	}
-
-	// Restore the active entry from an entry an event resolved, then run the `navigate` that waited.
-	// An entry a consumer pushed stays until an event resolves it, except one pushed during a
-	// backward restore, which the browser leaves. `rejections` counts the restores rejected in a row;
-	// a second one means the entry is gone.
-	#settle(rejections = 0): void {
-		if (this.#restoring !== undefined || this.#pending.size > 0) return
-		if (this.#started) {
-			const key = this.#key
-			const shown = this.#locate()
-			if (shown === undefined) {
-				this.#rewind()
-			} else if (key !== undefined && shown === this.#seen && shown !== key && rejections < 2) {
-				void this.#restore(key, rejections)
-				return
-			}
-		}
-		const path = this.#queued
-		this.#queued = undefined
-		if (path !== undefined) this.navigate(path)
-	}
-
-	// `stop` leaves the traversal in flight, so `start` and `navigate` wait for its end here.
-	async #restore(key: string, rejections: number): Promise<void> {
-		this.#restoring = key
-		const { committed, finished } = window.navigation.traverseTo(key)
-		const [end] = await Promise.allSettled([finished, committed])
-		this.#restoring = undefined
-		if (this.#locate() === key) this.#mark()
-		if (!this.#starting) {
-			this.#settle(end.status === 'fulfilled' || key !== this.#key ? 0 : rejections + 1)
-			return
-		}
-		const path = this.#queued
-		this.#open()
-		if (path !== undefined && this.#started) this.navigate(path)
-	}
-
-	// The distance between two entries is known only inside one series, so any other entry leaves the
-	// location where the browser put it.
-	#rewind(): void {
-		const landed = this.#position()
-		const entry = this.#entry
-		if (this.#rewinding !== undefined || landed === undefined || entry === undefined) return
-		if (landed.series !== entry.series || landed.index === entry.index) return
-		const offset = entry.index - landed.index
-		this.#rewinding = { ...entry, offset }
-		window.history.go(offset)
 	}
 
 	// A guard throw reaches the `error` handler, and a throwing handler is swallowed as the emitter

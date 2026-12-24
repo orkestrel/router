@@ -127,7 +127,9 @@ export type NavigatorRequest<Meta> =
  *
  * @remarks
  * - `land`: the browser shows `place`.
- * - `settle`: a restore ended; `landed` is `false` when it reached nothing.
+ * - `settle`: a restore ended; `landed` is `false` when it reached nothing. A `true` also arrives
+ *   with no restore in flight, when the browser shows `place` again after a `restore` made there
+ *   returned `false` or settled `false`: a restore can begin.
  */
 export type NavigatorDriverEventMap = {
 	readonly land: readonly [place: NavigatorPlace]
@@ -144,7 +146,8 @@ export interface NavigatorDriverInterface {
 	 *
 	 * @remarks
 	 * `land` and `settle` arrive in the order the browser showed the places. `land` never reports
-	 * the driver's own write, its own landing, or a landing equal to `place`.
+	 * the driver's own write, its own landing, or a landing equal to `place`. The first landing equal
+	 * to `place` after a `restore` made there fell short reports `settle` with `true`.
 	 */
 	readonly emitter: EmitterInterface<NavigatorDriverEventMap>
 	/** Holds the last place written or reported while started, and the live place while stopped. */
@@ -165,11 +168,14 @@ export interface NavigatorDriverInterface {
 	/**
 	 * Begins one traversal to `place`; one runs at a time.
 	 *
-	 * @returns True if the traversal began; false when `place` is not reachable
+	 * @returns True if the traversal began; false when `place` is not reachable, or while the browser
+	 * shows an entry other than the one the driver's own `place` names
 	 *
 	 * @remarks
 	 * Each `true` ends in exactly one `settle`, unless `destroy` comes first. An own landing whose
-	 * live address differs from the target reports `settle`, then `land`.
+	 * live address differs from the target reports `settle`, then `land`. An entry a consumer pushed
+	 * and the driver did not report stays shown. After a `false`, or a `settle` with `false`, the
+	 * return to the driver's `place` reports `settle` with `true`.
 	 */
 	restore(place: NavigatorPlace): boolean
 	/** Stops reporting `land`; a restore in flight still reports its `settle`. */

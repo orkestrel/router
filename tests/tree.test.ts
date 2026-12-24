@@ -34,8 +34,8 @@ import {
 	LANDING_SPOKEN,
 	NAVIGATOR_EVENTS,
 	NAVIGATOR_GUARDS,
-	NAVIGATOR_INDEXED,
 	NAVIGATOR_MATCHES,
+	NAVIGATOR_PLACES,
 	NAVIGATOR_SOURCES,
 	NAVIGATOR_SPOKEN,
 	NAVIGATOR_STATES,
@@ -210,7 +210,7 @@ describe('navigator lifecycle matrix', () => {
 		expect(scanMatrixUnlisted(navigatorMatrix, 'guard', NAVIGATOR_GUARDS)).toEqual([])
 		expect(scanMatrixUnlisted(navigatorMatrix, 'match', NAVIGATOR_MATCHES)).toEqual([])
 		expect(scanMatrixUnlisted(navigatorMatrix, 'source', NAVIGATOR_SOURCES)).toEqual([])
-		expect(scanMatrixUnlisted(navigatorMatrix, 'indexed', NAVIGATOR_INDEXED)).toEqual([])
+		expect(scanMatrixUnlisted(navigatorMatrix, 'place', NAVIGATOR_PLACES)).toEqual([])
 	})
 
 	it('grounds every spoken rationale term in checked condition columns', () => {
@@ -238,22 +238,24 @@ describe('navigator lifecycle matrix', () => {
 		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
 
 		const deadlocked = [
-			'navigator-9',
 			'navigator-10',
-			'navigator-15',
-			'navigator-16',
-			'navigator-17',
 			'navigator-23',
+			'navigator-36',
+			'navigator-42',
+			'navigator-45',
 		].reduce((acc, id) => replaceMatrixOutcome(acc, id, 'to', 'restoring'), navigatorMatrix)
 		expect(scanMatrixTransitions(deadlocked, transitionOptions).length).toBeGreaterThan(0)
 
-		const unreachable = replaceMatrixOutcome(navigatorMatrix, 'navigator-32', 'to', 'listening')
+		const unreachable = ['navigator-32', 'navigator-54', 'navigator-57', 'navigator-58'].reduce(
+			(acc, id) => replaceMatrixOutcome(acc, id, 'to', 'listening'),
+			navigatorMatrix,
+		)
 		expect(scanMatrixTransitions(unreachable, transitionOptions).length).toBeGreaterThan(0)
 
 		const omitted = omitMatrixCatalogValue(navigatorMatrix, 'source', 'browser')
 		expect(scanMatrixUnlisted(omitted, 'source', NAVIGATOR_SOURCES).length).toBeGreaterThan(0)
 
-		const ungrounded = replaceMatrixWhy(navigatorMatrix, 'navigator-1', 'Indexed restore on miss.')
+		const ungrounded = replaceMatrixWhy(navigatorMatrix, 'navigator-1', 'Commits at its place.')
 		expect(scanMatrixSpoken(ungrounded, NAVIGATOR_SPOKEN).length).toBeGreaterThan(0)
 	})
 })

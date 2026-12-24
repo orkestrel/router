@@ -548,6 +548,31 @@ export async function traverseHistory(offset: number): Promise<void> {
 }
 
 /**
+ * Makes room below the browser's cap on `history.length`, so each of the next pushes changes the
+ * length.
+ *
+ * @param count - The pushes that need room, at least 1
+ */
+export async function reserveHistory(count: number): Promise<void> {
+	for (let entry = 0; entry <= count; entry += 1) window.history.pushState(null, '')
+	await traverseHistory(-count - 1)
+}
+
+/**
+ * Pushes entries up to the browser's cap on `history.length`, so no push from the last entry
+ * changes the length.
+ */
+export function fillHistory(): void {
+	// The first push drops any forward entries, so each later one adds to the length below the cap.
+	window.history.pushState(null, '')
+	const lengths = new Set<number>()
+	while (!lengths.has(window.history.length)) {
+		lengths.add(window.history.length)
+		window.history.pushState(null, '')
+	}
+}
+
+/**
  * Reads the entry the browser shows.
  *
  * @returns The entry `history.state` holds
@@ -574,7 +599,8 @@ export function buildLostPlace(href: string): NavigatorPlace {
  *
  * @remarks
  * The entries are written past the driver, so it first sees each one when the traversal lands. The
- * restore of an `out` flight is one the browser drops, so the flight stays out until the landing.
+ * restore of an `out` flight begins at `place` and is one the browser drops, so the flight stays
+ * out until the landing. A refused restore stalls the driver at `place` before it.
  *
  * @param subject - One combination of `LANDING_AXES`
  * @returns The observed case
@@ -591,6 +617,10 @@ export async function observeLanding(subject: MatrixCase['subject']): Promise<Ma
 		const forward = ['/f1', '/f2', '/f3', '/f4'].slice(subject.length === 'same' ? 2 : 0)
 		for (const path of forward) window.history.pushState(null, '', path)
 		await traverseHistory(-forward.length)
+		if (subject.stall === 'stalled' && driver.restore(driver.place)) {
+			throw new Error('a restore to the entry shown began')
+		}
+		if (subject.flight === 'out' && !driver.restore(lost)) throw new Error('no restore began')
 		const states = new Map<unknown, NavigatorEntry | null>([
 			['expected', subject.flight === 'out' ? { index: own.index + 900, series: own.series } : own],
 			['other index', { index: own.index + 5, series: own.series }],
@@ -600,7 +630,6 @@ export async function observeLanding(subject: MatrixCase['subject']): Promise<Ma
 		const state = states.get(subject.entry)
 		window.history.pushState(state, '', subject.address === 'equal' ? href : '/other')
 		window.history.pushState({ index: own.index + 50, series: own.series }, '', '/z')
-		if (subject.flight === 'out' && !driver.restore(lost)) throw new Error('no restore began')
 		await traverseHistory(-1)
 		const written = JSON.stringify(window.history.state) !== JSON.stringify(state)
 		return {
@@ -660,380 +689,322 @@ export interface NavigatorMatrixGuard {
 	readonly guard: 'unguarded' | 'async'
 	readonly match: 'hit' | 'miss'
 	readonly source: 'request' | 'browser'
-	readonly indexed: 'indexed' | 'unindexed'
+	readonly place: 'record' | 'elsewhere'
 }
 
-/** Records the observed result of driving one `Navigator` transition in Chromium. */
+/** Records what one event did to a `Navigator` in Chromium. */
 export interface NavigatorObservedOutcome {
-	readonly to: NavigatorLifecycleState
 	readonly committed: 'committed' | 'unchanged'
 	readonly restored: 'restored' | 'stayed'
 }
 
+/** Delegates to a real `HistoryDriver` and records each restore that began and each that ended. */
+export class RecordingDriver implements NavigatorDriverInterface {
+	readonly #driver = createHistoryDriver()
+	readonly restores = createRecorder<readonly [NavigatorPlace]>()
+	readonly settles = createRecorder<readonly [boolean]>()
+
+	constructor() {
+		this.#driver.emitter.on('settle', this.settles.handler)
+	}
+
+	get emitter(): NavigatorDriverInterface['emitter'] {
+		return this.#driver.emitter
+	}
+
+	get place(): NavigatorPlace {
+		return this.#driver.place
+	}
+
+	start(): void {
+		this.#driver.start()
+	}
+
+	push(url: URL): NavigatorPlace | undefined {
+		return this.#driver.push(url)
+	}
+
+	restore(place: NavigatorPlace): boolean {
+		const began = this.#driver.restore(place)
+		if (began) this.restores.handler(place)
+		return began
+	}
+
+	stop(): void {
+		this.#driver.stop()
+	}
+
+	destroy(): void {
+		this.#driver.destroy()
+	}
+}
+
 /**
- * Drives real `Navigator` instances in Chromium through every lifecycle state and event of
- * `tests/fixtures/matrices/navigator.md`.
+ * Waits for the end of a restore, also of one the browser drops.
+ *
+ * @param driver - The driver whose restore is in flight
+ */
+export async function waitForSettle(driver: NavigatorDriverInterface): Promise<void> {
+	await waitForEvent<readonly [boolean]>(
+		(listener) => driver.emitter.once('settle', listener),
+		'settle',
+		{ budget: 5000 },
+	)
+}
+
+/**
+ * Drives real `Navigator` instances over a real `HistoryDriver` in Chromium through every
+ * lifecycle state and event of `tests/fixtures/matrices/navigator.md`.
+ *
+ * @remarks
+ * It keeps recorders and the guard's script alone, and reads each state from what the navigator
+ * does. From the start of a restore to the reading only microtasks run, so the traversal cannot
+ * land between them.
  */
 export class NavigatorScenarioHarness {
-	readonly #navigators: Array<NavigatorInterface<PageMeta>> = []
-	#navigator: NavigatorInterface<PageMeta> | undefined
-	#events = createRecorder<readonly [unknown]>()
-	#pending: PromiseWithResolvers<boolean> | undefined
-	#guardMode: 'unguarded' | 'async' = 'unguarded'
-	#hasGuard = false
-	#started = false
-	#restoring = false
-	#source: 'request' | 'browser' = 'request'
-	#indexed: 'indexed' | 'unindexed' = 'indexed'
+	readonly #events = createRecorder<readonly [unknown]>()
+	readonly #asks = createRecorder<readonly [AbortSignal]>()
+	readonly #verdicts = new Map<AbortSignal, PromiseWithResolvers<boolean>>()
+	#mode: NavigatorMatrixGuard['guard'] = 'unguarded'
+	#driver = new RecordingDriver()
+	#navigator = this.#create(this.#driver)
 
-	/** Reads the current lifecycle state of the active `Navigator`. */
+	/**
+	 * Reads the lifecycle state from the behavior of the navigator, which ends the scenario.
+	 *
+	 * @remarks
+	 * A restore holds a `navigate` back from the guard, and only a started navigator asks the guard
+	 * for a landing.
+	 */
 	readState(): NavigatorLifecycleState {
-		if (this.#navigator === undefined || this.#navigator.emitter.destroyed) return 'destroyed'
-		if (this.#restoring) return 'restoring'
-		if (this.#pending !== undefined) return this.#started ? 'guarding' : 'idle-guarding'
-		return this.#started ? 'listening' : 'idle'
+		if (this.#navigator.emitter.destroyed) return 'destroyed'
+		const guarding = [...this.#verdicts.keys()].some((signal) => !signal.aborted)
+		this.#mode = 'async'
+		const called = this.#asks.count
+		this.#navigator.navigate('/e')
+		const restoring = this.#asks.count === called
+		const landed = this.#asks.count
+		this.#visit('/d?probe')
+		const started = this.#asks.count > landed
+		if (restoring && !started) return 'idle-restoring'
+		if (restoring) return guarding ? 'restoring-guarding' : 'restoring'
+		if (guarding) return started ? 'guarding' : 'idle-guarding'
+		return started ? 'listening' : 'idle'
 	}
 
-	/** Arranges a real `Navigator` into the requested lifecycle state. */
+	/**
+	 * Arranges a fresh `Navigator` into a lifecycle state, at the place and with the pending verdict
+	 * the event needs.
+	 */
 	async arrange(
-		state: NavigatorLifecycleState,
-		options?: Partial<NavigatorMatrixGuard>,
+		from: NavigatorLifecycleState,
+		event: NavigatorLifecycleEvent,
+		guard: Partial<NavigatorMatrixGuard> = {},
 	): Promise<void> {
 		await this.destroy()
-		this.#guardMode = options?.guard ?? 'unguarded'
-		this.#source = options?.source ?? 'request'
-		this.#indexed = options?.indexed ?? 'indexed'
-		this.#started = false
-		this.#restoring = false
-		this.#pending = undefined
-		this.#events = createRecorder<readonly [unknown]>()
-
-		if (state === 'idle') {
-			settleHistory('/a')
-			this.#navigator = this.#create(this.#guardMode === 'async')
-			return
-		}
-		if (state === 'idle-guarding') {
-			settleHistory('/a')
-			this.#guardMode = 'async'
-			this.#navigator = this.#create(true)
-			this.#navigator.navigate('/b')
-			return
-		}
-		if (state === 'listening') {
-			settleHistory('/a')
-			const guardBefore = this.#guardMode
-			this.#guardMode = 'unguarded'
-			this.#navigator = this.#create(guardBefore === 'async')
-			this.#navigator.start()
-			if (guardBefore === 'async') await waitForDelay()
-			this.#started = true
-			this.#guardMode = guardBefore
-			return
-		}
-		if (state === 'guarding') {
-			await this.#arrangeGuarding()
-			return
-		}
-		if (state === 'restoring') {
-			await this.#arrangeRestoring()
-			return
-		}
 		settleHistory('/a')
-		this.#navigator = this.#create(false)
-		this.#navigator.destroy()
+		// The driver must show another place for a landing to reach the place of the record.
+		const returning = event === 'arrival' && guard.place === 'record'
+		const away = returning || (event !== 'arrival' && guard.place === 'elsewhere')
+		switch (from) {
+			case 'idle':
+				return
+			case 'destroyed':
+				this.#navigator.destroy()
+				return
+			case 'idle-guarding':
+				this.#mode = 'async'
+				this.#navigator.navigate('/b')
+				return
+			case 'listening':
+				if (!away) {
+					await this.#listen()
+					return
+				}
+				await this.#rest()
+				await this.#settle(false)
+				return
+			case 'guarding': {
+				if (guard.source !== 'browser' && !away) {
+					await this.#listen()
+					this.#mode = 'async'
+					this.#navigator.navigate('/b')
+					return
+				}
+				await this.#arrive()
+				if (returning) return
+				if (guard.source !== 'browser') {
+					this.#navigator.navigate('/c')
+				} else if (away === (event === 'verdict-allow')) {
+					await this.#answer('verdict-veto')
+					this.#visit('/d')
+					await this.#settle(true)
+				}
+				return
+			}
+			case 'restoring':
+				await this.#rest()
+				if (!away) return
+				await this.#move()
+				await this.#answer('verdict-veto')
+				return
+			case 'restoring-guarding':
+				await this.#rest()
+				if (away) await this.#move()
+				else this.#visit('/c')
+				return
+			case 'idle-restoring':
+				await this.#rest()
+				this.#navigator.stop()
+		}
 	}
 
-	/** Applies one lifecycle event against the real `Navigator` and observes its outcome. */
+	/** Applies one lifecycle event, allows each aborted verdict, and observes the outcome. */
 	async apply(
 		event: NavigatorLifecycleEvent,
-		guard?: Partial<NavigatorMatrixGuard>,
+		guard: Partial<NavigatorMatrixGuard> = {},
 	): Promise<NavigatorObservedOutcome> {
-		if (guard?.guard !== undefined) this.#guardMode = guard.guard
-		if (guard?.source !== undefined) this.#source = guard.source
-		if (guard?.indexed !== undefined) this.#indexed = guard.indexed
-		const match = guard?.match ?? 'hit'
-		if (event === 'start') return await this.#applyStart(match)
-		if (event === 'stop') return await this.#applyStop()
-		if (event === 'navigate') return await this.#applyNavigate(match)
-		if (event === 'arrival') return await this.#applyArrival(match)
-		if (event === 'verdict-allow') return await this.#applyVerdictAllow()
-		if (event === 'verdict-veto') return await this.#applyVerdictVeto()
-		if (event === 'guard-throw') return await this.#applyGuardThrow()
-		return this.#applyDestroy()
+		const commits = this.#events.count
+		const restores = this.#driver.restores.count
+		this.#mode = guard.guard ?? 'unguarded'
+		switch (event) {
+			case 'start':
+				if (guard.match === 'miss') settleHistory('/missing')
+				this.#navigator.start()
+				break
+			case 'stop':
+				this.#navigator.stop()
+				break
+			case 'destroy':
+				this.#navigator.destroy()
+				break
+			case 'navigate':
+				this.#navigator.navigate(guard.match === 'miss' ? '/missing' : '/c')
+				break
+			case 'arrival':
+				if (guard.place === 'record') this.#return()
+				else this.#visit(guard.match === 'miss' ? '/missing' : '/d')
+				break
+			case 'settle-landed':
+			case 'settle-lost':
+				await this.#settle(event === 'settle-landed')
+				break
+			default:
+				await this.#answer(event)
+		}
+		for (const [signal, verdict] of this.#verdicts) if (signal.aborted) verdict.resolve(true)
+		await Promise.resolve()
+		return {
+			committed: this.#events.count > commits ? 'committed' : 'unchanged',
+			restored: this.#driver.restores.count > restores ? 'restored' : 'stayed',
+		}
 	}
 
-	/** Destroys tracked navigators and settles any pending restore popstate. */
+	/** Ends any restore in flight, destroys the navigator, and holds a fresh one. */
 	async destroy(): Promise<void> {
-		const restoring = this.#restoring
-		this.#pending?.resolve(false)
-		this.#pending = undefined
-		if (restoring) await waitForHistory('popstate')
-		drainNavigators(this.#navigators)
-		this.#navigator = undefined
-		this.#started = false
-		this.#restoring = false
-		await waitForDelay(10)
+		this.#navigator.stop()
+		if (this.#flying()) {
+			if (this.#navigator.emitter.destroyed) await waitForHistory('popstate')
+			else await waitForSettle(this.#driver)
+		}
+		this.#navigator.destroy()
+		for (const verdict of this.#verdicts.values()) verdict.resolve(false)
+		this.#verdicts.clear()
 		settleHistory('/')
+		this.#driver = new RecordingDriver()
+		this.#navigator = this.#create(this.#driver)
 	}
 
-	#create(withGuard: boolean): NavigatorInterface<PageMeta> {
-		this.#hasGuard = withGuard
-		const navigator = withGuard
-			? createNavigator<PageMeta>({
-					routes: GUARD_ROUTES,
-					history: true,
-					fallback: '/ghost',
-					on: { navigate: this.#events.handler },
-					error: () => {},
-					guard: () => this.#runGuard(),
-				})
-			: createNavigator<PageMeta>({
-					routes: GUARD_ROUTES,
-					history: true,
-					fallback: '/ghost',
-					on: { navigate: this.#events.handler },
-					error: () => {},
-				})
-		this.#navigators.push(navigator)
-		return navigator
+	#create(driver: NavigatorDriverInterface): NavigatorInterface<PageMeta> {
+		return createNavigator<PageMeta>({
+			routes: GUARD_ROUTES,
+			history: true,
+			fallback: '/ghost',
+			driver,
+			on: { navigate: this.#events.handler },
+			error: () => {},
+			guard: (_to, _from, signal) => this.#judge(signal),
+		})
 	}
 
-	#runGuard(): boolean | Promise<boolean> {
-		if (this.#guardMode === 'unguarded') return true
-		const deferred = Promise.withResolvers<boolean>()
-		this.#pending = deferred
-		return deferred.promise
+	#judge(signal: AbortSignal): boolean | Promise<boolean> {
+		this.#asks.handler(signal)
+		if (this.#mode === 'unguarded') return true
+		const verdict = Promise.withResolvers<boolean>()
+		this.#verdicts.set(signal, verdict)
+		return verdict.promise
 	}
 
-	async #arrangeGuarding(): Promise<void> {
-		settleHistory('/a')
-		this.#guardMode = 'unguarded'
-		const navigator = this.#create(true)
-		this.#navigator = navigator
-		navigator.start()
-		await waitForDelay()
-		this.#started = true
-		if (this.#source === 'browser') {
-			navigator.navigate('/b')
-			await waitForDelay()
-			this.#guardMode = 'async'
-			const arrived = waitForHistory('popstate')
-			window.history.back()
-			await arrived
-			if (this.#indexed === 'indexed') return
-			const returned = waitForHistory('popstate')
-			window.history.forward()
-			await returned
+	#flying(): boolean {
+		return this.#driver.restores.count > this.#driver.settles.count
+	}
+
+	// Starts at `/a` with a guard that allows.
+	async #listen(): Promise<void> {
+		this.#mode = 'unguarded'
+		this.#navigator.start()
+		await Promise.resolve()
+	}
+
+	// Lands back on `/a` from `/b` with the verdict pending.
+	async #arrive(): Promise<void> {
+		await this.#listen()
+		this.#navigator.navigate('/b')
+		await Promise.resolve()
+		this.#mode = 'async'
+		await traverseHistory(-1)
+	}
+
+	// Refuses that landing, so a real `go(1)` to `/b` is in flight.
+	async #rest(): Promise<void> {
+		await this.#arrive()
+		await this.#answer('verdict-veto')
+	}
+
+	// Commits a landing during the restore, so the record leaves `/b`, and lands on `/c`.
+	async #move(): Promise<void> {
+		this.#mode = 'unguarded'
+		this.#visit('/d')
+		await Promise.resolve()
+		this.#mode = 'async'
+		this.#visit('/c')
+	}
+
+	// Shows an address on the entry shown and reports it, which leaves a `go` in flight.
+	#visit(href: string, state: unknown = window.history.state): void {
+		window.history.replaceState(state, '', href)
+		window.dispatchEvent(new PopStateEvent('popstate', { state }))
+	}
+
+	// Lands on the place of the record: the landing `#move` committed, or the entry pushed last.
+	#return(): void {
+		if (this.#flying()) {
+			this.#visit('/d')
 			return
 		}
-		this.#guardMode = 'async'
-		navigator.navigate('/b')
+		const { index, series } = readEntry()
+		this.#visit('/b', { index: index + 1, series })
 	}
 
-	async #arrangeRestoring(): Promise<void> {
-		settleHistory('/a')
-		this.#guardMode = 'unguarded'
-		const navigator = this.#create(true)
-		this.#navigator = navigator
-		navigator.start()
-		await waitForDelay()
-		this.#started = true
-		navigator.navigate('/b')
-		await waitForDelay()
-		this.#guardMode = 'async'
-		const arrived = waitForHistory('popstate')
-		window.history.back()
-		await arrived
-		const pending = this.#pending
-		this.#pending = undefined
-		pending?.resolve(false)
+	async #answer(event: 'verdict-allow' | 'verdict-veto' | 'guard-throw'): Promise<void> {
+		for (const [signal, verdict] of this.#verdicts) {
+			if (signal.aborted) continue
+			this.#verdicts.delete(signal)
+			if (event === 'guard-throw') verdict.reject(new Error('guard rejected'))
+			else verdict.resolve(event === 'verdict-allow')
+		}
 		await Promise.resolve()
-		await Promise.resolve()
-		await Promise.resolve()
-		await Promise.resolve()
-		this.#restoring = true
 	}
 
-	// Resolves a verdict the event must have ended: a navigator that still holds it commits it.
-	async #discard(held: PromiseWithResolvers<boolean> | undefined): Promise<void> {
-		if (held === undefined) return
-		const before = this.#events.count
-		held.resolve(true)
-		await waitForDelay()
-		if (this.#events.count > before) this.#pending = held
-	}
-
-	// Lands one browser event and reads whether the navigator commits it or asks the guard for it.
-	async #land(target: string): Promise<boolean> {
-		const before = this.#events.count
-		const held = this.#pending
-		const state: NavigatorEntry = { index: 5, series: 'arrival' }
-		window.history.pushState(state, '', target)
-		window.dispatchEvent(new PopStateEvent('popstate', { state }))
-		await waitForDelay()
-		return this.#events.count > before || this.#pending !== held
-	}
-
-	async #applyStart(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
-		const navigator = this.#navigator
-		if (navigator === undefined || navigator.emitter.destroyed) {
-			navigator?.start()
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+	// A push drops the `go` in flight, and the driver reports the loss after its limit. With no
+	// restore out, the event reaches the navigator from the driver's emitter.
+	async #settle(landed: boolean): Promise<void> {
+		if (!this.#flying()) {
+			this.#driver.emitter.emit('settle', landed)
+			return
 		}
-		const before = this.#events.count
-		if (this.#started) {
-			navigator.start()
-			return {
-				to: this.readState(),
-				committed: this.#events.count > before ? 'committed' : 'unchanged',
-				restored: 'stayed',
-			}
-		}
-		const held = this.#pending
-		settleHistory(match === 'hit' ? '/b' : '/missing')
-		this.#pending = undefined
-		navigator.start()
-		if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
-		await this.#discard(held)
-		const committed = this.#events.count > before ? 'committed' : 'unchanged'
-		const pending = this.#pending
-		this.#started = await this.#land('/d')
-		// The guard part of the state is the one the start left, not the one the landing asked for.
-		this.#pending = pending
-		return { to: this.readState(), committed, restored: 'stayed' }
-	}
-
-	async #applyStop(): Promise<NavigatorObservedOutcome> {
-		const navigator = this.#navigator
-		if (navigator === undefined || navigator.emitter.destroyed) {
-			navigator?.stop()
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		const before = this.#events.count
-		const held = this.#pending
-		this.#pending = undefined
-		navigator.stop()
-		if (this.#restoring) await waitForHistory('popstate')
-		this.#restoring = false
-		await this.#discard(held)
-		this.#started = await this.#land('/d')
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: 'stayed',
-		}
-	}
-
-	async #applyNavigate(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
-		const navigator = this.#navigator
-		if (navigator === undefined || navigator.emitter.destroyed) {
-			navigator?.navigate('/b')
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		const before = this.#events.count
-		const held = this.#pending
-		this.#pending = undefined
-		navigator.navigate(match === 'hit' ? '/c' : '/missing')
-		if (this.#restoring) {
-			this.#restoring = this.#pending === undefined
-		} else {
-			if (this.#hasGuard && this.#guardMode === 'unguarded') await waitForDelay()
-			await this.#discard(held)
-		}
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: 'stayed',
-		}
-	}
-
-	async #applyArrival(match: 'hit' | 'miss'): Promise<NavigatorObservedOutcome> {
-		const navigator = this.#navigator
-		if (navigator === undefined || navigator.emitter.destroyed) {
-			window.dispatchEvent(new PopStateEvent('popstate', { state: null }))
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		const before = this.#events.count
-		if (this.#restoring) {
-			await waitForHistory('popstate')
-			this.#restoring = false
-		} else if (this.#started) {
-			const held = this.#pending
-			this.#pending = undefined
-			await this.#land(match === 'hit' ? '/d' : '/missing')
-			await this.#discard(held)
-		} else {
-			this.#started = await this.#land('/d')
-		}
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: 'stayed',
-		}
-	}
-
-	async #applyVerdictAllow(): Promise<NavigatorObservedOutcome> {
-		const pending = this.#pending
-		if (pending === undefined) {
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		const before = this.#events.count
-		this.#pending = undefined
-		pending.resolve(true)
-		await waitForDelay()
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: 'stayed',
-		}
-	}
-
-	async #applyVerdictVeto(): Promise<NavigatorObservedOutcome> {
-		const pending = this.#pending
-		if (pending === undefined) {
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		const before = this.#events.count
-		this.#pending = undefined
-		pending.resolve(false)
-		await Promise.resolve()
-		const willRestore = this.#started && this.#source === 'browser' && this.#indexed === 'indexed'
-		if (willRestore) this.#restoring = true
-		else await waitForDelay()
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: willRestore ? 'restored' : 'stayed',
-		}
-	}
-
-	async #applyGuardThrow(): Promise<NavigatorObservedOutcome> {
-		const pending = this.#pending
-		if (pending === undefined) {
-			return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
-		}
-		const before = this.#events.count
-		this.#pending = undefined
-		pending.reject(new Error('guard rejected'))
-		await Promise.resolve()
-		await Promise.resolve()
-		const willRestore = this.#started && this.#source === 'browser' && this.#indexed === 'indexed'
-		if (willRestore) this.#restoring = true
-		else await waitForDelay()
-		return {
-			to: this.readState(),
-			committed: this.#events.count > before ? 'committed' : 'unchanged',
-			restored: willRestore ? 'restored' : 'stayed',
-		}
-	}
-
-	#applyDestroy(): NavigatorObservedOutcome {
-		this.#navigator?.destroy()
-		this.#pending = undefined
-		this.#started = false
-		this.#restoring = false
-		return { to: this.readState(), committed: 'unchanged', restored: 'stayed' }
+		if (!landed) window.history.pushState(window.history.state, '', '/z')
+		await waitForSettle(this.#driver)
 	}
 }
 
@@ -1063,10 +1034,13 @@ export function buildNavigatorMatrixScenarios(): ReadonlyArray<
 		['listening', 'navigate', 'guarding', { guard: 'async', match: 'hit' }],
 		['listening', 'stop', 'idle', {}],
 		['guarding', 'verdict-allow', 'listening', { source: 'request' }],
-		['guarding', 'verdict-veto', 'restoring', { source: 'browser', indexed: 'indexed' }],
+		['guarding', 'verdict-veto', 'restoring', { source: 'browser', place: 'elsewhere' }],
 		['guarding', 'guard-throw', 'listening', { source: 'request' }],
-		['restoring', 'arrival', 'listening', {}],
-		['restoring', 'stop', 'idle', {}],
+		['restoring', 'settle-landed', 'listening', { place: 'record' }],
+		['restoring', 'arrival', 'restoring-guarding', { guard: 'async', place: 'elsewhere' }],
+		['restoring-guarding', 'settle-landed', 'guarding', {}],
+		['restoring', 'stop', 'idle-restoring', {}],
+		['idle-restoring', 'settle-landed', 'idle', {}],
 		['listening', 'destroy', 'destroyed', {}],
 		['destroyed', 'start', 'destroyed', {}],
 	]
@@ -1078,15 +1052,14 @@ export function buildNavigatorMatrixScenarios(): ReadonlyArray<
 			to,
 		},
 		arrange: async (harness, state) => {
-			await harness.arrange(state, guard)
+			await harness.arrange(state, event, guard)
 		},
 		act: async (harness, action) => {
 			await harness.apply(action, guard)
 		},
 		assert: (harness, expected) => {
-			if (harness.readState() !== expected) {
-				throw new Error(`expected state "${expected}", got "${harness.readState()}"`)
-			}
+			const state = harness.readState()
+			if (state !== expected) throw new Error(`expected state "${expected}", got "${state}"`)
 		},
 	}))
 }
@@ -1105,15 +1078,26 @@ export async function buildNavigatorMatrixCases(): Promise<readonly MatrixCase[]
 		['idle', 'start', { guard: 'async', match: 'miss' }],
 		['idle', 'start', { guard: 'async', match: 'hit' }],
 		['idle-guarding', 'start', { guard: 'unguarded', match: 'hit' }],
-		['listening', 'start', {}],
+		['listening', 'start', { place: 'record' }],
+		['listening', 'start', { place: 'elsewhere' }],
 		['guarding', 'start', {}],
 		['restoring', 'start', {}],
+		['idle-restoring', 'start', {}],
+		['restoring-guarding', 'start', {}],
 		['idle', 'stop', {}],
 		['idle-guarding', 'stop', {}],
 		['listening', 'stop', {}],
 		['guarding', 'stop', {}],
 		['restoring', 'stop', {}],
+		['restoring-guarding', 'stop', {}],
+		['idle-restoring', 'stop', {}],
 		['idle', 'destroy', {}],
+		['idle-guarding', 'destroy', {}],
+		['listening', 'destroy', {}],
+		['guarding', 'destroy', {}],
+		['restoring', 'destroy', {}],
+		['restoring-guarding', 'destroy', {}],
+		['idle-restoring', 'destroy', {}],
 		['destroyed', 'start', {}],
 		['destroyed', 'stop', {}],
 		['destroyed', 'navigate', {}],
@@ -1121,6 +1105,8 @@ export async function buildNavigatorMatrixCases(): Promise<readonly MatrixCase[]
 		['destroyed', 'verdict-allow', {}],
 		['destroyed', 'verdict-veto', {}],
 		['destroyed', 'guard-throw', {}],
+		['destroyed', 'settle-landed', {}],
+		['destroyed', 'settle-lost', {}],
 		['destroyed', 'destroy', {}],
 		['idle', 'navigate', { guard: 'unguarded', match: 'hit' }],
 		['idle', 'navigate', { guard: 'unguarded', match: 'miss' }],
@@ -1131,41 +1117,74 @@ export async function buildNavigatorMatrixCases(): Promise<readonly MatrixCase[]
 		['guarding', 'navigate', { guard: 'async', match: 'hit' }],
 		['idle', 'arrival', {}],
 		['idle-guarding', 'arrival', {}],
-		['listening', 'arrival', { guard: 'unguarded', match: 'hit', indexed: 'unindexed' }],
-		['listening', 'arrival', { guard: 'unguarded', match: 'miss', indexed: 'unindexed' }],
-		['listening', 'arrival', { guard: 'async', match: 'hit', indexed: 'unindexed' }],
-		['guarding', 'arrival', { guard: 'async', match: 'hit', indexed: 'unindexed' }],
-		['restoring', 'arrival', {}],
+		['idle-restoring', 'arrival', {}],
+		['listening', 'arrival', { guard: 'unguarded', match: 'hit', place: 'elsewhere' }],
+		['listening', 'arrival', { guard: 'unguarded', match: 'miss', place: 'elsewhere' }],
+		['listening', 'arrival', { guard: 'async', match: 'hit', place: 'elsewhere' }],
+		['listening', 'arrival', { guard: 'async', match: 'hit', place: 'record' }],
+		['guarding', 'arrival', { guard: 'unguarded', match: 'hit', place: 'elsewhere' }],
+		['guarding', 'arrival', { guard: 'async', match: 'hit', place: 'elsewhere' }],
+		['guarding', 'arrival', { guard: 'async', match: 'hit', source: 'browser', place: 'record' }],
+		['restoring', 'arrival', { guard: 'unguarded', match: 'hit', place: 'elsewhere' }],
+		['restoring', 'arrival', { guard: 'unguarded', match: 'miss', place: 'elsewhere' }],
+		['restoring', 'arrival', { guard: 'async', match: 'hit', place: 'elsewhere' }],
+		['restoring', 'arrival', { guard: 'async', match: 'hit', place: 'record' }],
+		['restoring-guarding', 'arrival', { guard: 'unguarded', match: 'hit', place: 'elsewhere' }],
+		['restoring-guarding', 'arrival', { guard: 'async', match: 'miss', place: 'elsewhere' }],
+		['restoring-guarding', 'arrival', { guard: 'async', match: 'hit', place: 'elsewhere' }],
+		['restoring-guarding', 'arrival', { guard: 'async', match: 'hit', place: 'record' }],
 		['restoring', 'navigate', { guard: 'async', match: 'hit' }],
+		['restoring-guarding', 'navigate', { guard: 'unguarded', match: 'hit' }],
+		['idle-restoring', 'navigate', { guard: 'unguarded', match: 'hit' }],
+		['restoring', 'settle-landed', { place: 'record' }],
+		['restoring', 'settle-landed', { place: 'elsewhere' }],
+		['restoring', 'settle-lost', { place: 'elsewhere' }],
+		['restoring-guarding', 'settle-landed', {}],
+		['restoring-guarding', 'settle-lost', {}],
+		['idle-restoring', 'settle-landed', {}],
+		['idle-restoring', 'settle-lost', {}],
+		['idle', 'settle-landed', {}],
+		['idle-guarding', 'settle-lost', {}],
+		['listening', 'settle-landed', { place: 'record' }],
+		['listening', 'settle-landed', { place: 'elsewhere' }],
+		['listening', 'settle-lost', { place: 'elsewhere' }],
+		['guarding', 'settle-landed', {}],
 		['idle', 'verdict-allow', {}],
 		['listening', 'verdict-veto', {}],
 		['restoring', 'guard-throw', {}],
+		['idle-restoring', 'verdict-allow', {}],
+		['restoring-guarding', 'verdict-allow', {}],
+		['restoring-guarding', 'verdict-veto', {}],
+		['restoring-guarding', 'guard-throw', {}],
 		['idle-guarding', 'verdict-allow', {}],
 		['idle-guarding', 'verdict-veto', {}],
 		['idle-guarding', 'guard-throw', {}],
-		['guarding', 'verdict-allow', { source: 'request', indexed: 'indexed' }],
-		['guarding', 'verdict-veto', { source: 'request', indexed: 'indexed' }],
-		['guarding', 'verdict-veto', { source: 'browser', indexed: 'unindexed' }],
-		['guarding', 'verdict-veto', { source: 'browser', indexed: 'indexed' }],
-		['guarding', 'guard-throw', { source: 'browser', indexed: 'indexed' }],
+		['guarding', 'verdict-allow', { source: 'request', place: 'record' }],
+		['guarding', 'verdict-allow', { source: 'browser', place: 'record' }],
+		['guarding', 'verdict-allow', { source: 'browser', place: 'elsewhere' }],
+		['guarding', 'verdict-veto', { source: 'request', place: 'record' }],
+		['guarding', 'verdict-veto', { source: 'request', place: 'elsewhere' }],
+		['guarding', 'verdict-veto', { source: 'browser', place: 'record' }],
+		['guarding', 'verdict-veto', { source: 'browser', place: 'elsewhere' }],
+		['guarding', 'guard-throw', { source: 'browser', place: 'elsewhere' }],
 	]
 	const harness = new NavigatorScenarioHarness()
 	const cases: MatrixCase[] = []
 	try {
 		for (const [from, event, guard] of entries) {
-			await harness.arrange(from, guard)
+			await harness.arrange(from, event, guard)
 			const observed = await harness.apply(event, guard)
 			cases.push({
-				label: `${from}:${event}:${guard.guard ?? 'any'}:${guard.match ?? 'any'}:${guard.source ?? 'any'}:${guard.indexed ?? 'any'}`,
+				label: `${from}:${event}:${guard.guard ?? 'any'}:${guard.match ?? 'any'}:${guard.source ?? 'any'}:${guard.place ?? 'any'}`,
 				subject: {
 					from,
 					event,
 					guard: guard.guard ?? 'unguarded',
 					match: guard.match ?? 'hit',
 					source: guard.source ?? 'request',
-					indexed: guard.indexed ?? 'indexed',
+					place: guard.place ?? 'record',
 				},
-				observed: { ...observed },
+				observed: { to: harness.readState(), ...observed },
 			})
 		}
 		return cases

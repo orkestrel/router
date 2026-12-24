@@ -1,6 +1,6 @@
 import type { NavigatorDriverEventMap, NavigatorDriverInterface, NavigatorPlace } from '../types.js'
 import type { EmitterInterface } from '@orkestrel/emitter'
-import { ContractError } from '@orkestrel/contract'
+import { ContractError, isNonEmptyString } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import { supportsNavigation } from '../helpers.js'
 
@@ -37,9 +37,11 @@ export class NavigationDriver implements NavigatorDriverInterface {
 	readonly #flights = new Set<symbol>()
 	readonly #landings = new Set<symbol>()
 	readonly #listener: () => void
-	readonly #hashListener: () => void
+	readonly #hashListener: (event: HashChangeEvent) => void
 	readonly #navigateListener: (event: NavigateEvent) => void
 	#place: NavigatorPlace = { id: undefined, href: '' }
+	// The `#place` a restore did not leave. It counts only while `#place` is the same object.
+	#stalled: NavigatorPlace | undefined
 	#started = false
 
 	constructor() {
@@ -102,11 +104,19 @@ export class NavigationDriver implements NavigatorDriverInterface {
 
 	/** Begins one traversal to `place`; one runs at a time. */
 	restore(place: NavigatorPlace): boolean {
+		if (this.#emitter.destroyed || this.#flights.size > 0) return false
 		const { id } = place
-		if (this.#emitter.destroyed || this.#flights.size > 0 || id === undefined) return false
-		// The browser reports no landing for a traversal to the entry already shown.
-		if (id === window.navigation.currentEntry?.key) return false
-		if (!window.navigation.entries().some((entry) => entry.key === id)) return false
+		const shown = window.navigation.currentEntry?.key
+		if (
+			id === undefined ||
+			shown !== this.place.id ||
+			// The browser reports no landing for a traversal to the entry already shown.
+			shown === id ||
+			!window.navigation.entries().some((entry) => entry.key === id)
+		) {
+			this.#stalled = this.#place
+			return false
+		}
 		const info = Symbol('restore')
 		this.#flights.add(info)
 		this.#observe()
@@ -173,8 +183,10 @@ export class NavigationDriver implements NavigatorDriverInterface {
 		if (this.#landings.size === 0) this.#report()
 	}
 
-	// Covers a fragment write that fires no `popstate`.
-	#rehash(): void {
+	// Covers a fragment write that fires no `popstate`. A consumer can push between a landing and its
+	// `hashchange`, whose `newURL` then names an address no longer shown.
+	#rehash(event: HashChangeEvent): void {
+		if (isNonEmptyString(event.newURL) && event.newURL !== window.location.href) return
 		if (this.#flights.size === 0 && window.location.href !== this.#place.href) this.#report()
 	}
 
@@ -191,7 +203,13 @@ export class NavigationDriver implements NavigatorDriverInterface {
 
 	// Reads the live place, never `event.state`: an event can carry the state of an earlier entry.
 	#report(): void {
-		if (!this.#started || this.#shows(this.place)) return
+		if (!this.#started) return
+		if (this.#shows(this.place)) {
+			if (this.#flights.size > 0 || this.#stalled !== this.#place) return
+			this.#stalled = undefined
+			this.#emitter.emit('settle', true)
+			return
+		}
 		const live = this.#read()
 		this.#place = live
 		this.#emitter.emit('land', live)
@@ -199,6 +217,7 @@ export class NavigationDriver implements NavigatorDriverInterface {
 
 	#settle(landed: boolean): void {
 		this.#release()
+		if (!landed) this.#stalled = this.#place
 		this.#emitter.emit('settle', landed)
 	}
 

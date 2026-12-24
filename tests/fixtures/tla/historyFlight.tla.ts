@@ -1,14 +1,16 @@
-// Traces: src/browser/drivers/HistoryDriver.ts:94-112
-// Traces: src/browser/drivers/HistoryDriver.ts:184-195
-// Traces: src/browser/drivers/HistoryDriver.ts:202-210
-// Traces: src/browser/drivers/HistoryDriver.ts:212-229
-// Traces: src/browser/drivers/HistoryDriver.ts:241-252
+// Traces: src/browser/drivers/HistoryDriver.ts:96-121
+// Traces: src/browser/drivers/HistoryDriver.ts:193-204
+// Traces: src/browser/drivers/HistoryDriver.ts:213-221
+// Traces: src/browser/drivers/HistoryDriver.ts:223-245
+// Traces: src/browser/drivers/HistoryDriver.ts:257-269
 
 // Four entries of one series, 0 to 3; each restore targets entry 2, and a person presses two times.
-// `stray` is the `go` of a restore a person's press ended first.
+// `stray` is the `go` of a restore a person's press ended first. `stalled` is a `place` a lost
+// restore left shown; every other landing ends it, and `navigatorQueue` holds the return to it.
 interface HistoryFlightState {
 	location: number
 	place: number
+	stalled: boolean
 	presses: number
 	first: 'none' | 'back' | 'forward'
 	second: 'none' | 'back' | 'forward'
@@ -23,6 +25,7 @@ interface HistoryFlightState {
 const state: HistoryFlightState = {
 	location: 2,
 	place: 2,
+	stalled: false,
 	presses: 0,
 	first: 'none',
 	second: 'none',
@@ -34,9 +37,10 @@ const state: HistoryFlightState = {
 	stray: 0,
 }
 
-// #finish and #settle: src/browser/drivers/HistoryDriver.ts:202-210, 241-252
-function settle(): void {
+// #finish and #settle: src/browser/drivers/HistoryDriver.ts:213-221, 257-269
+function settle(landed: boolean): void {
 	if (state.go === 'pending') state.stray = state.offset
+	state.stalled = !landed
 	state.flight = false
 	state.timer = false
 	state.offset = 0
@@ -44,16 +48,17 @@ function settle(): void {
 	state.go = 'none'
 }
 
-// #arrive and #report: src/browser/drivers/HistoryDriver.ts:184-195, 212-229
+// #arrive and #report: src/browser/drivers/HistoryDriver.ts:193-204, 223-245
 function arrive(landed: number): void {
 	state.location = landed
 	if (state.flight && state.indexes.has(landed)) {
 		state.place = landed
-		settle()
+		settle(true)
 		return
 	}
 	if (state.flight) state.indexes.add(landed + state.offset)
 	state.place = landed
+	state.stalled = false
 }
 
 // A person's Back or Forward, two times at most; the browser runs them in order.
@@ -64,7 +69,7 @@ export function press(step: 'back' | 'forward'): void {
 	else state.second = step
 }
 
-// restore: src/browser/drivers/HistoryDriver.ts:94-112
+// restore: src/browser/drivers/HistoryDriver.ts:96-121
 export function go(): void {
 	if (state.flight || state.place === 2) return
 	state.offset = 2 - state.location
@@ -105,10 +110,10 @@ export function lose(source: 'go' | 'stray'): void {
 	else if (state.go === 'pending') state.go = 'lost'
 }
 
-// The timer of restore: src/browser/drivers/HistoryDriver.ts:107
+// The timer of restore: src/browser/drivers/HistoryDriver.ts:116
 export function expire(): void {
 	if (!state.timer || state.go !== 'lost') return
-	settle()
+	settle(false)
 }
 
 export function ownLandingEndsFlight(): boolean {
@@ -121,4 +126,9 @@ export function flightEnds(): boolean {
 
 export function placeIsLive(): boolean {
 	return state.place === state.location
+}
+
+// No restore begins at the target, so a stall there outlived the landing that set `place`.
+export function stallEndsAtLanding(): boolean {
+	return !state.stalled || state.place !== 2
 }

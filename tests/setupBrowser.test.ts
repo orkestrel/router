@@ -4,11 +4,12 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildMatrixSubjects, createRecorder, waitForDelay } from '@orkestrel/test'
 import { NavigationDriver } from '../src/browser/drivers/NavigationDriver.js'
 import { entryToId } from '../src/browser/helpers.js'
-import { LANDING_AXES } from './setup.js'
+import { LANDING_AXES, NAVIGATOR_STATES } from './setup.js'
 import {
 	DOOR_PATHS,
 	GUARDED_MODES,
 	NavigatorScenarioHarness,
+	RecordingDriver,
 	TestClickVerdict,
 	buildDoorRoutes,
 	buildLandingCases,
@@ -22,12 +23,14 @@ import {
 	dispatchOnCommit,
 	drainDrivers,
 	drainNavigators,
+	fillHistory,
 	hideNavigation,
 	observeLanding,
 	readEntry,
 	recordDriver,
 	refuseHistory,
 	refuseNavigation,
+	reserveHistory,
 	safeClick,
 	setHash,
 	settleHash,
@@ -38,6 +41,7 @@ import {
 	startNavigator,
 	traverseHistory,
 	waitForHistory,
+	waitForSettle,
 } from './setupBrowser.js'
 
 describe('browser setup helpers', () => {
@@ -189,11 +193,17 @@ describe('browser setup helpers', () => {
 
 	it('runs NavigatorScenarioHarness, scenario builders, and matrix case collectors', async () => {
 		const harness = new NavigatorScenarioHarness()
+		const arranged: string[] = []
 		try {
-			await harness.arrange('listening', { guard: 'unguarded', match: 'hit' })
+			for (const state of NAVIGATOR_STATES) {
+				await harness.arrange(state, 'stop')
+				arranged.push(harness.readState())
+			}
+			expect(arranged).toEqual([...NAVIGATOR_STATES])
+			await harness.arrange('guarding', 'verdict-allow')
+			const outcome = await harness.apply('verdict-allow')
+			expect(outcome).toEqual({ committed: 'committed', restored: 'stayed' })
 			expect(harness.readState()).toBe('listening')
-			const outcome = await harness.apply('stop')
-			expect(outcome).toEqual({ to: 'idle', committed: 'unchanged', restored: 'stayed' })
 		} finally {
 			await harness.destroy()
 		}
@@ -250,6 +260,22 @@ describe('driver setup helpers', () => {
 		])
 	})
 
+	it('records the restores and settles of a RecordingDriver, up to waitForSettle', async () => {
+		settleHistory('/a')
+		const driver = new RecordingDriver()
+		drivers.push(driver)
+		driver.start()
+		const { place } = driver
+		expect(driver.restore(place)).toBe(false)
+		expect(driver.push(new URL('/b', origin))).toEqual(driver.place)
+		expect(driver.restore(place)).toBe(true)
+		expect(driver.restores.calls).toEqual([[place]])
+		await waitForSettle(driver)
+		expect(driver.settles.calls).toEqual([[true]])
+		expect(driver.place).toEqual(place)
+		driver.stop()
+	})
+
 	it('destroys every tracked driver and empties the array from drainDrivers', () => {
 		const tracked: NavigatorDriverInterface[] = []
 		const started = [startHistoryDriver(tracked), startHistoryDriver(tracked)]
@@ -286,6 +312,22 @@ describe('driver setup helpers', () => {
 		expect(window.location.pathname).toBe('/two')
 	})
 
+	it('leaves room for each push after reserveHistory, and none after fillHistory', async () => {
+		settleHistory('/full')
+		fillHistory()
+		const full = window.history.length
+		window.history.pushState(null, '', '/last')
+		expect(window.history.length).toBe(full)
+		await reserveHistory(3)
+		expect(window.location.pathname).toBe('/last')
+		const lengths = [window.history.length]
+		for (const path of ['/one', '/two', '/three']) {
+			window.history.pushState(null, '', path)
+			lengths.push(window.history.length)
+		}
+		expect(lengths).toEqual([full, full - 3, full - 2, full - 1])
+	})
+
 	it('reads the NavigatorEntry shown and throws where the entry holds none', () => {
 		window.history.replaceState({ index: 2, series: 'read' }, '')
 		expect(readEntry()).toEqual({ index: 2, series: 'read' })
@@ -307,9 +349,10 @@ describe('driver setup helpers', () => {
 			entry: 'unnamed',
 			address: 'different',
 			length: 'changed',
+			stall: 'clear',
 		}
 		expect(await observeLanding(subject)).toEqual({
-			label: 'none:unnamed:different:changed',
+			label: 'none:unnamed:different:changed:clear',
 			subject,
 			observed: { reported: 'reported', ended: 'kept', named: 'named' },
 		})

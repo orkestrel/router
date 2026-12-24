@@ -5,7 +5,7 @@ import type {
 	NavigatorPlace,
 } from '../types.js'
 import type { EmitterInterface } from '@orkestrel/emitter'
-import { parseJSON } from '@orkestrel/contract'
+import { isNonEmptyString, parseJSON } from '@orkestrel/contract'
 import { Emitter } from '@orkestrel/emitter'
 import { TRAVERSAL_LIMIT } from '../constants.js'
 import { entryToId } from '../helpers.js'
@@ -45,8 +45,10 @@ export class HistoryDriver implements NavigatorDriverInterface {
 		readonly timer: ReturnType<typeof setTimeout>
 	}>()
 	readonly #listener: () => void
-	readonly #hashListener: () => void
+	readonly #hashListener: (event: HashChangeEvent) => void
 	#place: NavigatorPlace = { id: undefined, href: '' }
+	// The `#place` a restore did not leave. It counts only while `#place` is the same object.
+	#stalled: NavigatorPlace | undefined
 	#length = 0
 	#started = false
 
@@ -95,10 +97,17 @@ export class HistoryDriver implements NavigatorDriverInterface {
 		if (this.#emitter.destroyed || this.#flights.size > 0) return false
 		const shown = this.#entry()
 		const target = this.#parse(place)
-		if (shown === undefined || target?.series !== shown.series) return false
+		if (
+			shown === undefined ||
+			this.#read().id !== this.place.id ||
+			target?.series !== shown.series ||
+			// `go(0)` reloads the page, so an entry already shown is not reachable.
+			target.index === shown.index
+		) {
+			this.#stalled = this.#place
+			return false
+		}
 		const offset = target.index - shown.index
-		// `go(0)` reloads the page, so an entry already shown is not reachable.
-		if (offset === 0) return false
 		this.#flights.add({
 			target: place,
 			series: target.series,
@@ -194,8 +203,10 @@ export class HistoryDriver implements NavigatorDriverInterface {
 		this.#report()
 	}
 
-	// Covers a fragment write that fires no `popstate`.
-	#rehash(): void {
+	// Covers a fragment write that fires no `popstate`. A consumer can push between a landing and its
+	// `hashchange`, whose `newURL` then names an address no longer shown.
+	#rehash(event: HashChangeEvent): void {
+		if (isNonEmptyString(event.newURL) && event.newURL !== window.location.href) return
 		if (this.#flights.size === 0 && window.location.href !== this.#place.href) this.#report()
 	}
 
@@ -222,7 +233,12 @@ export class HistoryDriver implements NavigatorDriverInterface {
 				return
 			}
 		}
-		if (this.#shows(this.#place)) return
+		if (this.#shows(this.#place)) {
+			if (this.#flights.size > 0 || this.#stalled !== this.#place) return
+			this.#stalled = undefined
+			this.#emitter.emit('settle', true)
+			return
+		}
 		const live = this.#read()
 		this.#place = live
 		this.#emitter.emit('land', live)
@@ -240,6 +256,7 @@ export class HistoryDriver implements NavigatorDriverInterface {
 
 	#settle(landed: boolean): void {
 		this.#release()
+		if (!landed) this.#stalled = this.#place
 		this.#emitter.emit('settle', landed)
 	}
 

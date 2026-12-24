@@ -4,8 +4,8 @@ import {
 	LANDING_AXES,
 	LANDING_SPOKEN,
 	NAVIGATOR_GUARDS,
-	NAVIGATOR_INDEXED,
 	NAVIGATOR_MATCHES,
+	NAVIGATOR_PLACES,
 	NAVIGATOR_SOURCES,
 	TestPullCounter,
 	buildEncoderSamples,
@@ -276,7 +276,7 @@ describe('matrix table builders, handlers, cost timers, and navigator guards', (
 			NAVIGATOR_GUARDS.length *
 				NAVIGATOR_MATCHES.length *
 				NAVIGATOR_SOURCES.length *
-				NAVIGATOR_INDEXED.length,
+				NAVIGATOR_PLACES.length,
 		)
 	})
 })
@@ -289,17 +289,19 @@ describe('HistoryDriver verification catalogs', () => {
 			true,
 			true,
 			true,
+			true,
 		])
 		expect(LANDING_AXES).toEqual({
 			flight: ['none', 'out'],
 			entry: ['expected', 'other index', 'other series', 'unnamed'],
 			address: ['equal', 'different'],
 			length: ['same', 'changed'],
+			stall: ['clear', 'stalled'],
 		})
 	})
 
 	it('grounds each spoken landing term in a condition column', () => {
-		const rationale = 'flight, length, replaced address, another entry'
+		const rationale = 'flight, length, replaced address, another entry, stalled'
 		expect(Object.isFrozen(LANDING_SPOKEN)).toBe(true)
 		const grounded = LANDING_SPOKEN.map(([pattern, fields]) => [pattern.test(rationale), ...fields])
 		expect(grounded).toEqual([
@@ -307,6 +309,7 @@ describe('HistoryDriver verification catalogs', () => {
 			[true, 'length'],
 			[true, 'address'],
 			[true, 'entry'],
+			[true, 'stall'],
 		])
 	})
 })

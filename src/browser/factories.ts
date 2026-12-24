@@ -56,8 +56,8 @@ export function createNavigationDriver(): NavigatorDriverInterface {
  * @param options - The `routes` to register, the `history` toggle (default
  *   `false`, hash mode), an optional `base` (history mode), an optional
  *   `fallback` path, an optional `guard` hook, opt-in link `intercept`
- *   (history mode), the `sensitive` case toggle, and the Emitter pattern's
- *   `on`/`error` wiring
+ *   (history mode), an optional `driver` (default `createHistoryDriver()`), the
+ *   `sensitive` case toggle, and the Emitter pattern's `on`/`error` wiring
  * @returns A live {@link NavigatorInterface} handle — call `start()` to begin
  *   dispatching
  *
