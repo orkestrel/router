@@ -9,7 +9,7 @@
 // Traces: src/browser/drivers/HistoryDriver.ts:213-221
 // Traces: src/browser/drivers/HistoryDriver.ts:223-245
 // Traces: src/browser/drivers/HistoryDriver.ts:257-261
-// Contract boundary: src/browser/types.ts:176 (an entry a consumer pushed stays shown)
+// Contract boundary: src/browser/types.ts:183 (an entry a consumer pushed stays shown)
 
 // Three entries, `a` to `c`, that a person presses two times; `d` is what a `navigate` pushes, and
 // `e` what a consumer pushes. The driver is its contract: a `restore` ends in one landing or one

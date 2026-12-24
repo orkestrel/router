@@ -11,12 +11,13 @@ import { supportsNavigation } from '../helpers.js'
  * - **Host.** Construction on a host without `window.navigation` throws a `ContractError`; ask
  *   `supportsNavigation` first.
  * - **Names.** The `id` of a place is the key the browser gives its entry, so an entry another
- *   writer pushed has one too. Inside a `push`, `place` has no `id` until the browser commits the
- *   entry.
+ *   writer pushed has one too. The driver writes no `history.state`. Inside a `push`, `place` has
+ *   no `id` until the browser commits the entry.
  * - **Restores.** `restore` calls `navigation.traverseTo`, and refuses a key the browser no longer
- *   holds. The browser reports a lost traversal, so no time limit applies. In a frame, a write a
- *   consumer makes in the `navigate` event of the traversal is reported as its loss although it
- *   lands: `settle` with `false`, then `land`.
+ *   holds. The browser reports a lost traversal, so no time limit applies: one that a consumer's
+ *   `precommitHandler` holds stays in flight. In a frame, a write a consumer makes in the
+ *   `navigate` event of the traversal is reported as its loss although it lands: `settle` with
+ *   `false`, then `land`.
  * - **After `destroy`.** `start`, `push`, and `restore` do nothing.
  *
  * @example

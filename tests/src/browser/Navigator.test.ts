@@ -8,7 +8,13 @@ import type { RouterMatch } from '../../../src/core/types.js'
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest'
 import { ContractError } from '@orkestrel/contract'
 import { TRAVERSAL_LIMIT } from '../../../src/browser/constants.js'
-import { createNavigator, Navigator } from '../../../src/browser/index.js'
+import {
+	createHistoryDriver,
+	createNavigationDriver,
+	createNavigator,
+	Navigator,
+	supportsNavigation,
+} from '../../../src/browser/index.js'
 import { createRecorder, waitForCondition, waitForDelay } from '@orkestrel/test'
 import {
 	BASE_ROUTES,
@@ -3088,5 +3094,24 @@ describe('flagship fences', () => {
 		navigator.navigate('/private')
 		await waitForDelay()
 		expect(navigator.active?.path).toBe('/private')
+	})
+
+	it('restores from an entry another writer pushed (guides/router.md — Choosing the Navigation driver)', async () => {
+		settleHistory('#/')
+		const navigator = createNavigator<TitleMeta>({
+			routes: [
+				{ path: '/private', meta: { title: 'Private' } },
+				{ path: '/', meta: { title: 'Home' } },
+			],
+			driver: supportsNavigation() ? createNavigationDriver() : createHistoryDriver(),
+			guard: (to) => to.path !== '/private',
+		})
+		fenceNavigators.push(navigator)
+		navigator.start()
+		await waitForDelay()
+		window.history.pushState({ foreign: true }, '', '#/private')
+		window.dispatchEvent(new Event('popstate'))
+		await waitForCondition('the active entry is restored', () => window.location.hash === '#/')
+		expect(navigator.active?.path).toBe('/')
 	})
 })

@@ -49,12 +49,12 @@ import { computeNavigationKey, findAnchor, resolveLocationPath } from './helpers
  *   through the router, and on a miss match the `fallback`. A fallback that also misses leaves
  *   `active` `undefined`, emits nothing, and aborts the pending guard.
  * - **The guard runs before the URL moves.** `navigate` and an intercepted link ask the guard
- *   first, and only an allowed one pushes its entry and commits.
+ *   first, and only an allowed one pushes its entry. A push a consumer prevents commits nothing.
  * - **One queue.** Each call, landing, verdict, and restore end is a {@link NavigatorRequest}. A
  *   request made while another runs, runs after it, before the outer call returns.
  * - **Pending guard.** A `navigate`, a landing, `stop`, and `destroy` abort it and drop each
  *   waiting `navigate`; `stop` and `destroy` also drop a waiting `start`.
- * - **Restores.** When the queue empties and the driver shows another place than the one `active`
+ * - **Restores.** When the queue empties and the driver's `place` is not the one `active`
  *   describes, the navigator asks the driver to restore that place, one restore at a time. `start`
  *   and `navigate` wait for the restore to end. A lost restore is not repeated by its own end.
  * - **After `destroy`.** `start` and `navigate` do nothing.

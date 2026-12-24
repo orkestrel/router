@@ -16,9 +16,9 @@ import { parseNavigatorEntry } from '../parsers.js'
  *
  * @remarks
  * - **Names.** Each entry the driver writes holds a {@link NavigatorEntry} as its `history.state`.
- *   `start` names the entry shown, and a link's entry gets its name when `history.length` changed
- *   since the driver last read it, which shows that the link pushed it. Any other entry has no
- *   `id`, and `restore` refuses it.
+ *   `start` names an entry that holds none. A landed entry whose state is `null` gets its name when
+ *   the driver's `place` has one and `history.length` changed since it was last read, which shows
+ *   a link pushed the entry. `restore` moves between named entries of one `series` alone.
  * - **Restores.** `restore` calls `history.go`, and a landing on the target ends it. A browser can
  *   count `go` from an entry a person reached meanwhile, so a landing at that distance from such
  *   an entry ends it too. A restore the browser drops ends after {@link TRAVERSAL_LIMIT}.

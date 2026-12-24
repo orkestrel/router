@@ -73,7 +73,7 @@ Browser and server usage appear under [Patterns](#patterns).
 | `TIER_LITERAL`        | const | `2`                                                                     | Names the specificity tier for a \*\*literal\*\* path segment (`/users`) — the highest tier, always outranking a param or wildcard segment at the same position.                                                     |
 | `TIER_PARAM`          | const | `1`                                                                     | Names the specificity tier for a \*\*param\*\* path segment (`:name`) — ranks below a literal segment and above a wildcard segment at the same position.                                                             |
 | `TIER_WILDCARD`       | const | `0`                                                                     | Names the specificity tier for a \*\*wildcard\*\* path segment (`*name`) — the lowest tier; a wildcard only ever wins against another wildcard shape (an equal-specificity tie resolved by registration order).      |
-| `TRAVERSAL_LIMIT`     | const | `1000`                                                                  | Holds how many milliseconds a driver waits for the landing of a restore before it reports the restore lost.                                                                                                          |
+| `TRAVERSAL_LIMIT`     | const | `1000`                                                                  | Holds how many milliseconds a `HistoryDriver` waits for the landing of a restore before it reports the restore lost.                                                                                                 |
 
 ### Helpers
 
@@ -160,7 +160,7 @@ Browser and server usage appear under [Patterns](#patterns).
 | `DispatcherInterface`      | interface | `{ router, emitter, add(), group(), match(), handle(), destroy() }`                                                                                                                                                                                                                                                                                                                                                                                                                | Represents the fetch-standard, method-dimensioned dispatch entity contract (the behavioral-interface role for the one-class-per-file `Dispatcher`). Layers HTTP method dispatch and web-standard `Request`/`Response` handling over a single internal `Router<RouteRecord<TState>>`.                                                                                                                                                                                                                   |
 | `DispatchGroupInterface`   | interface | `{ prefix, add(), group() }`                                                                                                                                                                                                                                                                                                                                                                                                                                                       | Represents a prefix-scoped registration handle over a `DispatcherInterface` — the method-dimensioned counterpart of `GroupInterface`.                                                                                                                                                                                                                                                                                                                                                                  |
 | `NavigatorEventMap`        | type      | `{ readonly navigate: readonly [match: RouterMatch<Meta>]; }`                                                                                                                                                                                                                                                                                                                                                                                                                      | Represents the `Navigator`'s event map — the single `navigate` signal a consumer observes.                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `NavigatorEntry`           | interface | `{ index, series }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Represents the `history.state` a `Navigator` writes on a history entry.                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `NavigatorEntry`           | interface | `{ index, series }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Represents the `history.state` a `HistoryDriver` writes on a history entry.                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `NavigatorPlace`           | interface | `{ id, href }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | Represents one history entry at one address.                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `NavigatorRecord`          | interface | `{ match, place }`                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | Represents what a `Navigator` last resolved and the place it resolved it at.                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `NavigatorState`           | type      | `{ readonly phase: 'idle'; } \| { readonly phase: 'listening'; } \| { readonly phase: 'guarding'; readonly started: boolean; } \| { readonly phase: 'restoring'; readonly started: boolean; readonly guarding: boolean; } \| { readonly phase: 'destroyed'; }`                                                                                                                                                                                                                     | Represents the lifecycle state of a `Navigator`.                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -172,19 +172,21 @@ Browser and server usage appear under [Patterns](#patterns).
 | `RequestOptions`           | interface | `{ origin?, response?, signal? }`                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Represents the options for `buildRequest` — URL origin, response-side disconnect tracking, and a linked cancellation signal.                                                                                                                                                                                                                                                                                                                                                                           |
 
 The `count` member of `RouterInterface`, the `prefix` member of `GroupInterface` and
-`DispatchGroupInterface`, the `router` and `emitter` members of `DispatcherInterface`, and the
-`router`, `emitter`, and `active` members of `NavigatorInterface` are all `readonly` data members
+`DispatchGroupInterface`, the `router` and `emitter` members of `DispatcherInterface`, the
+`router`, `emitter`, and `active` members of `NavigatorInterface`, and the `emitter` and
+`place` members of `NavigatorDriverInterface` are all `readonly` data members
 (the preceding Surface rows) — the call-signature members each `Signature` cell names with parentheses are
 documented under [Methods](#methods).
 
 ## Methods
 
 The public methods of `RouterInterface`, `GroupInterface`,
-`DispatcherInterface`, `DispatchGroupInterface`, and `NavigatorInterface` —
-every call-signature member listed (their `readonly` data members stay
-Surface rows). `Router`, `Group`, `Dispatcher`, `DispatchGroup`, and
-`Navigator` implement their interfaces exactly, so this doubles as each
-class's instance-method surface.
+`DispatcherInterface`, `DispatchGroupInterface`, `NavigatorInterface`, and
+`NavigatorDriverInterface` — every call-signature member listed (their
+`readonly` data members stay Surface rows). `Router`, `Group`, `Dispatcher`,
+`DispatchGroup`, `Navigator`, `HistoryDriver`, and `NavigationDriver`
+implement their interfaces exactly, so this doubles as each class's
+instance-method surface.
 
 #### `RouterInterface`
 
@@ -219,7 +221,7 @@ declaration it belongs to:
 
 | Method     | Returns | Summary                                                                                                                                        |
 | ---------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `start`    | `void`  | Begins listening and resolves the current location — idempotent, so a second call is a no-op.                                                  |
+| `start`    | `void`  | Begins listening and resolves the current location — idempotent, so a second call resolves nothing.                                            |
 | `stop`     | `void`  | Stops listening and aborts any pending guard — idempotent.                                                                                     |
 | `navigate` | `void`  | Navigates programmatically — runs the guard, then pushes the entry (`#path` in hash mode, the `base`-joined path in history mode) and commits. |
 | `destroy`  | `void`  | Stops listening, aborts any pending guard, and tears down the emitter.                                                                         |
@@ -403,28 +405,22 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     `Router` machine the core `Dispatcher` composes, keyed for dedup by its
     `canonicalizePath` (last write wins, replace-in-place). `Navigator` never
     rebuilds matching logic of its own.
-14. **The history toggle.** `history: false` (default) reads/writes
-    `location.hash` and binds `hashchange`; `history: true` reads/writes through
-    `pushState`/`popstate`, with an optional `base` path prefix stripped
+14. **The history toggle.** `history: false` (default) reads the path from
+    `location.hash`; `history: true` reads it from `location.pathname`, with an
+    optional `base` path prefix stripped
     before matching and prepended when navigating. `base` is compared in the
     encoded form `location.pathname` carries, so `base: '/café'` strips from
     `/caf%C3%A9/users/7`. `intercept: true` (history mode only) adds
     same-origin `<a>` click interception for a link inside `base` — a plain
-    left-click with no modifier keys, no `target`, and no `download`
+    left-click with no modifier keys, no `target` but `_self`, and no `download`
     attribute. A link outside `base` navigates natively, where 0.0.22
     intercepted it and pushed it under `base`, so `/other/page` became
     `/app/other/page`. In history mode, `navigate` throws a `ContractError`
     coded `pattern` for a path that resolves on another origin, such as
     `//elsewhere.example/b`, before the guard runs; 0.0.22 handed that path to
     `pushState`, which threw a `DOMException`. `navigate` pushes an
-    entry in both modes, `#path` in hash mode. Its `history.state` is a
-    `NavigatorEntry`, `{ index, series }`: `start` writes `index` 0 and a random
-    `series` to an entry that carries none, and `navigate` pushes the next
-    `index` in the same `series`. A `navigate` from an entry that carries none,
-    such as one a native link created, pushes `null`. 0.0.32 wrote `{ index }`,
-    so an entry it wrote carries no `NavigatorEntry` until a `start` on that
-    entry writes one. A hash `navigate` to the hash the location shows keeps its
-    entry.
+    entry in both modes, `#path` in hash mode. A hash `navigate` to the hash the
+    location shows keeps its entry.
 15. **Fallback semantics.** A location that matches nothing, or in history
     mode lies outside `base`, resolves the configured `fallback` pattern
     (default: the first route's path) through the same engine. 0.0.22 matched
@@ -436,83 +432,160 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     veto (or asynchronously veto) a navigation.
     - `navigate` and an intercepted link ask the guard before the URL moves: a
       veto leaves the location, the history length, and `active` unchanged,
-      and an allowed navigation pushes its entry, then commits.
-    - When the browser moves the URL first (`popstate` or `hashchange`), a
-      landing that matches a route or the `fallback` asks the guard one time, and
-      one the guard allows emits `navigate`. A landing that matches neither asks
-      no guard and leaves `active` `undefined`. Where `window.navigation`
-      exists, an event at the entry and address the navigator last resolved,
-      pushed, or restored, known by `navigation.currentEntry.key` and
-      `location.href`, resolves nothing and aborts nothing.
-    - A veto of such a landing restores the entry `active` describes with
-      `navigation.traverseTo`, whoever wrote the landed entry. One restore runs
-      at a time. A `navigate` made meanwhile waits for it to end, unless a later
-      navigation supersedes it. When the guard allows an arrival meanwhile, one
-      further restore moves the browser to that entry. `stop` leaves a restore in
-      flight, and a later `start` or `navigate` waits for it to end.
-    - Without `window.navigation`, the restore is `history.go` by the difference
-      of the two `index` values, when both entries carry one `series`, one `go`
-      at a time. Any other entry leaves the location where the browser put it,
-      and the consumer reconciles it with `active`. A `navigate` does not wait
-      there, a `go` that lands after a push or a `stop` resolves as a landing of
-      its own, and a `go` that never lands holds later restores back until a
-      `navigate` the guard does not refuse, a `stop`, or an event at the active entry, at the
-      entry the `go` leads to, or outside the series. With no `go` outstanding,
-      an event at the active entry resolves again and supersedes a pending
-      navigation. While one is outstanding, that event counts as its landing and
-      supersedes nothing. A second event at a landing asks the guard again. A
-      `go` that lands after an allowed landing can count as a landing of its own
-      and hold later restores back (known limitations).
-    - Where `window.navigation` exists, an address a consumer writes during the
-      navigator's own push, or on the restored entry before the restore ends,
-      counts as seen, so its event resolves nothing (known limitation).
-    - A `navigate` that waits after `stop` and `start` during a restore runs also
-      when the guard of that `start` navigates, or stops and starts (known
-      limitation).
-    - A `navigate` made during the `replaceState` of `start` is emitted twice
-      without a guard and dropped with one (known limitation).
-    - A veto of a URL that `history.replaceState` or a fragment
-      `location.replace` wrote over the active entry leaves that URL in the
-      address bar, because the entry is the active one (known limitation).
-    - In hash mode, a traversal between two entries with one hash fires no
-      `hashchange`, so the navigator does not see it (known limitation). A later
-      veto returns to the entry it last saw.
-    - In hash mode, the `hashchange` of a traversal made before a `navigate`
-      supersedes that `navigate` while its verdict is pending or it waits for a
-      restore (known limitation).
-    - An entry a consumer pushes stays until an event resolves it. The browser
-      leaves one pushed during a backward restore (known limitation).
-    - A native link can remove the active entry from the history (known
-      limitation). The restore then moves nothing, the navigator tries one
-      further time, and `active` keeps the previous match until a navigation
-      commits.
+      and an allowed navigation pushes its entry, then commits. A `navigate`
+      whose push a consumer prevents commits nothing.
+    - When the browser moves first, the driver reports a landing: an entry or an
+      address other than the one the navigator last resolved, pushed, or
+      restored. A landing that matches a route or the `fallback` asks the guard
+      one time, and one the guard allows emits `navigate`. A landing that matches
+      neither asks no guard and leaves `active` `undefined`.
+    - After a veto of a landing, the navigator asks the driver to restore the
+      entry `active` describes, one restore at a time. Where the driver cannot
+      restore it, the refused location stays shown, `active` keeps the previous
+      match, and the consumer reconciles the two.
+    - During a restore, `start` and `navigate` wait for its end, where 0.0.32 ran
+      them at once. A later `navigate`, a landing, `stop`, and `destroy` drop a
+      waiting `navigate`. A landing asks the guard at once, and after the restore
+      ends the navigator moves the browser to an entry the guard allowed
+      meanwhile. `stop` leaves a restore in flight.
+    - A restore that fails leaves the location where it is, and its end starts no
+      other restore. A driver can report `settle` with `true` with no restore in
+      flight, when the browser shows its `place` again after a restore made there
+      failed; the navigator asks no guard for it and can ask for the restore
+      again.
     - Each navigation holds an `@orkestrel/abort` handle until its verdict
       arrives. A newer navigation, `stop`, and `destroy` abort every pending
       handle, and a verdict that resolves after its abort (`signal.aborted`)
       is discarded, same as a synchronous `false`/rejected verdict: `active`
       stays unchanged and nothing is emitted. A guard throw routes to the
       `error` handler (not through the emitter's own `emit`) and vetoes.
-    - A `navigate` called from a `navigate` listener runs in a microtask after
-      the emission ends, unless a later navigation supersedes it first. Every
-      listener of one emission reads `active` equal to the match it receives,
-      and the second navigation's emission follows.
+    - A `navigate` called from a `navigate` listener runs after the emission
+      ends, before the outer call returns, or after the end of a restore in
+      flight. Every listener of one emission reads `active` equal to the match it
+      receives, and the second navigation's emission follows.
     - After `destroy`, `start` and `navigate` do nothing: no listener, no
       history entry, and no emit.
-17. **Case-sensitive by default.** `sensitive: true` (forwarded to the
+17. **Drivers.** The navigator writes, observes, and restores the browser
+    history through its `driver` option, a `NavigatorDriverInterface`. The
+    default is `createHistoryDriver()` on every host, and the package never
+    selects the other driver for you. One driver serves one navigator, which
+    destroys it.
+    - Both drivers push with `history.pushState` and observe `popstate` and
+      `hashchange` in both modes.
+    - `HistoryDriver` needs the History API alone and never reads
+      `window.navigation`. It names an entry by the `NavigatorEntry`,
+      `{ index, series }`, in its `history.state`, and restores with `history.go`
+      between entries of one `series`.
+    - `HistoryDriver` writes that state at three times. `start` replaces the
+      state of an entry that holds no `NavigatorEntry` with `index` 0 and a random
+      `series`. A push writes the next `index`, or `index` 0 of another `series`
+      from an entry that holds none. A landing outside a restore on an entry whose
+      state is `null` writes the next `index` when the driver's `place` has a name
+      and `history.length` changed, which shows that a link or a consumer pushed
+      the entry.
+    - To keep the name `HistoryDriver` gave an entry, spread `history.state` into
+      a state you write:
+      `history.replaceState({ ...history.state, scroll: 40 }, '')`.
+    - `NavigationDriver` needs `window.navigation`, and its construction throws a
+      `ContractError` coded `literal` on a host without it, so ask
+      `supportsNavigation()` before `createNavigationDriver()`. It names an entry
+      by the key the browser gives it, writes no `history.state`, and restores
+      with `navigation.traverseTo`, also from an entry another writer pushed.
+18. **Changes from 0.0.32.** A consumer of 0.0.32 sees these changes:
+    - In hash mode the navigator resolves on `popstate`, before a `hashchange`
+      listener of yours runs. 0.0.32 resolved on `hashchange`.
+    - In hash mode a traversal between two entries with one hash emits
+      `navigate`. 0.0.32 did not see it.
+    - Under the default driver, each entry the navigator pushes, and each link
+      entry the driver can name, holds `{ index, series }`. 0.0.32 wrote
+      `{ index }`, or `null` from an entry that held no `index`, so an entry it
+      wrote has no name until a `start` on that entry writes one.
+    - A `navigate` made in a `navigate` listener commits before the outer call
+      returns, and a later outer call no longer replaces it. 0.0.32 ran it in a
+      microtask. A guard still delays the commit to its verdict.
+    - A `navigate` whose push a consumer prevents commits nothing. 0.0.32
+      committed it.
+    - The default driver does not restore from an entry another writer gave its
+      own `history.state`. 0.0.32 did when that state held an integer `index`.
+      `createNavigationDriver()` restores from an entry of any writer.
+    - A `start` and a `navigate` made during a restore wait for its end. 0.0.32
+      ran them at once.
+19. **Limits of both drivers (known limitations).**
+    - While the browser shows an entry a consumer pushed and no event reported,
+      the driver refuses to restore, and the entry stays shown. An entry a
+      consumer pushes during a backward restore is left behind when the restore
+      lands.
+    - A refused address that `history.replaceState` or `location.replace` wrote
+      over the active entry stays in the address bar.
+    - A guarded `navigate` made after a traversal commits and before its
+      `popstate` is superseded by that landing.
+    - A write a consumer makes inside a landing, before the driver reads it, and
+      a fragment a consumer writes inside the driver's push, are reported as
+      landings, and `active` follows when the guard allows.
+    - A consumer that prevents a push and writes another address in the same
+      listener is not seen: the navigator commits the path it was given.
+    - A `hashchange` whose `newURL` equals the address a consumer has pushed since
+      is read as a landing there.
+    - A first `start` whose guard refuses has no entry to restore, so the refused
+      location stays shown.
+    - A hash `navigate` to the hash an unreported entry of a consumer shows
+      pushes a second entry at that hash.
+    - In a frame, a traversal can move the top page.
+    - The tests run in Chromium alone. Firefox, WebKit, the back-forward cache,
+      and the toolbar buttons of the browser are unmeasured.
+20. **Limits of `HistoryDriver` (known limitations).**
+    - An entry the driver cannot name is not restored from: a link entry that
+      left `history.length` unchanged, as from the next-to-last entry or at the
+      browser's cap on entries, a link entry reached while the driver's `place`
+      has no name, an entry `location.replace` wrote, and an entry with a state of
+      another writer. Nor is an entry of another `series`.
+    - A state you write without the `index` and `series` of `history.state`
+      unnames the entry, and the next `popstate` there asks the guard again.
+    - An entry a consumer pushes with a copy of `history.state` holds the name of
+      another entry, and a restore counts from the wrong one.
+    - A link followed from an entry a consumer pushed, with no event between, can
+      get a wrong `index`. The restore then lands beside its target, and that
+      landing is reported, so `active` follows when the guard allows.
+    - When a consumer's push dropped the entry `active` describes, a restore
+      lands on whichever entry stands at that distance, and that landing asks the
+      guard.
+    - A `history.go` the browser drops fires no event, so `start` and `navigate`
+      wait until `TRAVERSAL_LIMIT`, 1,000 ms, ends the restore. A consumer's write
+      inside the landing of a restore has the same effect.
+    - A person's traversal that lands on an entry the restore can end on counts as
+      the end of the restore.
+    - A `go` made during a pending traversal can count past the first entry, and
+      the browser then drops it.
+    - In a frame, `go` counts the joint session history of the page.
+    - A `go` that reaches an entry of another document unloads the page.
+    - From an unnamed entry, a landing on another unnamed entry at an equal
+      address is not reported.
+21. **Limits of `NavigationDriver` (known limitations).**
+    - When the browser no longer holds the entry `active` describes, the driver
+      refuses, and the refused entry stays shown.
+    - In a frame, a write a consumer makes in the `navigate` event of a restore
+      ends the restore as lost although it lands. The landing that follows aborts
+      a pending guard and commits nothing.
+    - In a top page, a `precommitHandler` a consumer sets on the traversal of a
+      restore holds the restore, and each waiting `start` and `navigate`, until
+      the handler resolves or another navigation begins.
+    - A `restore` you call yourself takes any key the browser holds. The key of an
+      entry another document showed unloads the page and reports no `settle`.
+22. **Case-sensitive by default.** `sensitive: true` (forwarded to the
     underlying `Router`) is the default; `sensitive: false` folds the ASCII
     letters A to Z with a to z during matching, and no other letter.
-18. **Intercepted links carry pathname only (known limitation).** Click
+23. **Intercepted links carry pathname only (known limitation).** Click
     interception passes only the intercepted link's `/`-prefixed pathname
     through to `navigate` — a query string on the link's `href` is not
     preserved (the pathname-only grammar has no query concept). A consumer
     needing query data reads it from `window.location.search` after
     navigating, or skips interception for that link.
-19. **Only HTML `<a>` elements are intercepted (known limitation).** Click
+24. **Only HTML `<a>` elements are intercepted (known limitation).** Click
     interception ({@link findAnchor}) walks up the event's composed path for
     an `HTMLAnchorElement` — an SVG `<a>` (`SVGAElement`) is not intercepted,
     even inside a same-origin document, and falls through to the browser's
     native navigation.
-20. **The target form decides the URL.** `buildRequest` builds its URL
+25. **The target form decides the URL.** `buildRequest` builds its URL
     through `buildURL`. An origin-form target is appended to the origin, so
     `GET //evil.example/admin` keeps the origin's authority and routes the
     pathname `//evil.example/admin`. An absolute-form target takes its own
@@ -527,7 +600,7 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     with no check of its form or of the `Host` header: `//evil.example/admin`
     took the authority `evil.example`, the asterisk form read as the path `/*`,
     and the first of several `Host` lines won.
-21. **The request signal aborts on a peer disconnect or on
+26. **The request signal aborts on a peer disconnect or on
     `RequestOptions.signal`, and on nothing else.** `buildRequest` mints an
     `AbortController`, builds the `Request` over its `signal`, and listens on
     `RequestOptions.signal` until the exchange ends: when the paired
@@ -538,7 +611,7 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     message closing before it completed, or the paired response closing
     before it ended. A body cancel, a discarded body, and a finished response
     never abort it. 0.0.22 took no `signal` option and ignored one passed.
-22. **The request body is pull-based.** For a body-carrying method, the body
+27. **The request body is pull-based.** For a body-carrying method, the body
     reads the message only when its reader reads, through `readChunk`, with
     `duplex: 'half'` set as Node's fetch implementation requires. An unread
     body holds no more than the message's own buffer whatever the upload
@@ -548,7 +621,7 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     `buildRequest` pumped the whole upload into the body whether or not a
     reader read it, and a cancel destroyed the message, aborted
     `request.signal`, and left the next request on the connection unanswered.
-23. **A failed response reads as aborted.** `sendResponse` ends the
+28. **A failed response reads as aborted.** `sendResponse` ends the
     `ServerResponse` with a body that completes in its first chunk, framed by
     its length, and pipes any other non-`null` body through
     `Readable.fromWeb`, which honors backpressure. It removes every listener
@@ -561,7 +634,7 @@ These invariants hold across `src/core` / `src/browser` / `src/server` ↔
     the client reads an aborted response, never a truncated one that looks
     complete. In 0.0.22 a failed body ended the target and `sendResponse`
     resolved, so the client read the truncated response as complete.
-24. **Header fidelity.** `buildRequest` copies every incoming header
+29. **Header fidelity.** `buildRequest` copies every incoming header
     (multi-value headers comma-joined, except `set-cookie`, appended
     individually); `sendResponse` writes every outgoing header and re-derives
     `set-cookie` through `Headers.getSetCookie()` so multiple response cookies
@@ -708,10 +781,10 @@ dispatcher.destroy() // tears down the #emitter; router.entries() is still valid
 
 ### Hash-mode navigation
 
-A `Navigator` in hash mode dispatches on `location.hash`, updates `active` after each
-`hashchange`, and commits a `navigate` call as it pushes the hash. In 0.0.22 a hash
-`navigate` set `location.hash` and committed after the `hashchange` fired. 0.0.23
-removes the 0.0.22 `navigator.match` method, and `navigator.router.match` answers the
+A `Navigator` in hash mode dispatches on `location.hash`, resolves each traversal and
+fragment link on its `popstate`, before a `hashchange` listener of yours runs, and commits
+a `navigate` call as it pushes the hash. In 0.0.22 a hash `navigate` set `location.hash`
+and committed after the `hashchange` fired. 0.0.23 removes the 0.0.22 `navigator.match` method, and `navigator.router.match` answers the
 same lookup, as the following example shows:
 
 ```ts
@@ -733,7 +806,8 @@ navigator.destroy() // stop() plus tear down the #emitter
 
 ### History mode with link interception
 
-History mode binds `popstate` and, with `intercept` set, same-origin `<a>` clicks:
+History mode dispatches on `location.pathname` and, with `intercept` set, on same-origin
+`<a>` clicks:
 
 ```ts
 import { createNavigator } from '@orkestrel/router/browser'
@@ -744,7 +818,7 @@ const navigator = createNavigator({
 	base: '/app',
 	intercept: true,
 })
-navigator.start() // binds popstate + same-origin <a> click interception
+navigator.start() // observes landings and intercepts same-origin <a> clicks
 ```
 
 ### Guarding navigation (auth walls)
@@ -756,12 +830,13 @@ alone. In 0.0.22 both moved the URL first and asked the guard after, and no veto
 the browser back, so the address bar kept the vetoed location while `active` kept the
 previous match. When the browser moves first, through back, forward, a native fragment
 link, or an address-bar edit, a veto moves the browser back to the entry `active`
-describes, whoever wrote the landed entry. Without `window.navigation`, it does so only
-when both entries carry one `series`. A page reload on an entry the navigator wrote keeps
-its `series`, and a `start` on any other entry opens another. For an entry of another
-`series`, or one the navigator did not write, the address bar there keeps the vetoed
-location while `active` keeps the previous match: compare `location` with `active` in
-your own `hashchange` or `popstate` listener and `navigate` to the location you want.
+describes, where the driver can restore it. The default driver restores between the entries
+it named in one `series`. A page reload on such an entry keeps the `series`, and a `start`
+on an entry with no `NavigatorEntry` opens another. From any other entry, the address bar
+keeps the vetoed location while `active` keeps the previous match: compare `location` with
+`active` in your own `popstate` listener and `navigate` to the location you want, or pass
+the Navigation driver, as [Choosing the Navigation driver](#choosing-the-navigation-driver)
+shows.
 
 ```ts
 import { createNavigator } from '@orkestrel/router/browser'
@@ -777,6 +852,32 @@ const navigator = createNavigator({
 	},
 })
 navigator.start()
+```
+
+### Choosing the Navigation driver
+
+Pass `createNavigationDriver()` when a guard must also restore from entries the default
+driver cannot name, such as those other code pushes with its own `history.state`. It needs
+`window.navigation`, so ask `supportsNavigation()` first and pass `createHistoryDriver()`,
+the default, on other hosts:
+
+```ts
+import {
+	createHistoryDriver,
+	createNavigationDriver,
+	createNavigator,
+	supportsNavigation,
+} from '@orkestrel/router/browser'
+
+const navigator = createNavigator({
+	routes: [
+		{ path: '/private', meta: { title: 'Private' } },
+		{ path: '/', meta: { title: 'Home' } },
+	],
+	driver: supportsNavigation() ? createNavigationDriver() : createHistoryDriver(),
+	guard: (to) => to.path !== '/private',
+})
+navigator.start() // a landing on '#/private' returns to '#/', whoever pushed the entry
 ```
 
 ### Composing a server
@@ -871,12 +972,18 @@ const server = http.createServer((incoming, response) => {
 - [`tests/guides.test.ts`](../tests/guides.test.ts) — the `## Surface` ↔
   `src/core` / `src/browser` / `src/server` bijection (value + type exports), the
   interface-to-class method bijection for `RouterInterface`, `GroupInterface`,
-  `DispatcherInterface`, `DispatchGroupInterface`, and `NavigatorInterface`, and the
-  equality gate: every `Summary` cell against its declaration's description paragraph,
-  the titled `Register and match` fence against the `@example` block of that title (pinned so
+  `DispatcherInterface`, `DispatchGroupInterface`, `NavigatorInterface`, and
+  `NavigatorDriverInterface`, and the equality gate: every `Summary` cell against its
+  declaration's description paragraph, the titled `Register and match` fence against the `@example` block of that title (pinned so
   the titled pair cannot be retired silently), and the README pitch against this guide's
   tagline. It also runs the flagship fences this project can execute and asserts the
   values their comments claim.
+- [`tests/tree.test.ts`](../tests/tree.test.ts) — the structure, coverage, and planted
+  faults of the `router`, `navigator`, and `landing` matrices, and the bounded
+  concurrency models, each invariant with a control that fails: `historyFlight`, one
+  restore of `HistoryDriver` against a person's traversals; `navigatorQueue`, the request
+  queue of `Navigator` against landings, verdicts, a consumer's push, and `destroy`;
+  `navigatorRestart`, that queue with `stop` and `start`; and `serverResponseStream`.
 - [`tests/src/core/Router.test.ts`](../tests/src/core/Router.test.ts) —
   registration boundary guard, method-less matching, order-independent
   literal-over-param-over-wildcard precedence, wildcard capture, the
@@ -920,11 +1027,12 @@ const server = http.createServer((incoming, response) => {
   `createRouter`/`createDispatcher` round-trips and factory return-type
   assertions.
 - [`tests/src/browser/Navigator.test.ts`](../tests/src/browser/Navigator.test.ts) —
-  hash and history modes, `navigate()`/`active`/`navigate` event, fallback
-  semantics, guard veto (sync + async, including supersede-discard), the guard
-  before the URL moves, the restore after a browser-initiated veto, a landing
-  after a restart and the `NavigatorEntry` each entry holds, a `navigate` from a
-  `navigate` listener, calls after `destroy`, link interception on/off and outside
+  over `HistoryDriver` and `NavigationDriver`: guard veto (sync + async, including
+  supersede-discard), the guard before the URL moves, the restore after a
+  browser-initiated veto in both modes, a landing after a restart and the state
+  each entry holds, and a `navigate` from a `navigate` listener. Over the default
+  driver: hash and history modes, `navigate()`/`active`/`navigate` event, fallback
+  semantics, calls after `destroy`, link interception on/off and outside
   `base`, `base` and hash text compared in one form,
   `start`/`stop`/`destroy` idempotence, every door (history and hash `navigate`,
   the configured and default fallback, raw and encoded text through `router.match`)
@@ -934,11 +1042,23 @@ const server = http.createServer((incoming, response) => {
 - [`tests/src/browser/integration.test.ts`](../tests/src/browser/integration.test.ts) —
   the core path grammar on the Chromium host: the host row, and a `|` literal through
   Chromium's URL parsing of `new URL` and `history.pushState`, handed to `new Request` and
-  the real dispatcher (no fetch, navigation, or socket runs there).
+  the real dispatcher (no fetch, navigation, or socket runs there). It also drives each row
+  of the lifecycle matrix, `tests/fixtures/matrices/navigator.md`, through a real
+  `Navigator`, and an entry a consumer pushed under both drivers.
+- [`tests/src/browser/drivers/HistoryDriver.test.ts`](../tests/src/browser/drivers/HistoryDriver.test.ts) —
+  every combination of the landing matrix, `tests/fixtures/matrices/landing.md`, on a real
+  traversal, and `start`, `push`, landings, `restore`, `stop`, and `destroy`, with each
+  read of `window.navigation` made to throw.
+- [`tests/src/browser/drivers/NavigationDriver.test.ts`](../tests/src/browser/drivers/NavigationDriver.test.ts) —
+  the refusal of construction without `window.navigation`, and the same members over the
+  real Navigation API, with the restores the browser rejects.
 - [`tests/src/browser/factories.test.ts`](../tests/src/browser/factories.test.ts) —
-  `createNavigator` returns a working `NavigatorInterface`.
+  `createHistoryDriver` and `createNavigationDriver` return drivers that do nothing before
+  `start()`, and `createNavigator` returns a working `NavigatorInterface`.
+- [`tests/src/browser/parsers.test.ts`](../tests/src/browser/parsers.test.ts) —
+  `parseNavigatorEntry` keeps the two members of an entry and refuses any other value.
 - [`tests/src/browser/helpers.test.ts`](../tests/src/browser/helpers.test.ts) —
-  `computeNavigationKey`, `extractHashPath`, `resolveLocationPath` (hash + history, with/without
+  `entryToId`, `supportsNavigation`, `computeNavigationKey`, `extractHashPath`, `resolveLocationPath` (hash + history, with/without
   `base`, a non-ASCII `base`, and `undefined` outside `base`), and `findAnchor` (including a click on a styled child inside an
   anchor).
 - [`tests/src/server/validators.test.ts`](../tests/src/server/validators.test.ts) —

@@ -28,25 +28,26 @@ import type { RouteEntry, RouterInterface, RouterMatch } from '@src/core'
  * @typeParam Meta - The opaque per-route payload the resolved match carries
  *
  * @remarks
- * `navigate` fires once per successful resolution (start, hashchange/popstate,
+ * `navigate` fires once per successful resolution (`start`, a landing the driver reports,
  * `navigate()`, link interception) — never for a vetoed or superseded navigation
  * ({@link NavigatorOptions.guard}), and never when a miss's fallback also
  * misses — honest to the one-shared-engine rule: `active` is left `undefined`, nothing emitted.
  * `active` equals the delivered match for every listener of one emission: a `navigate` a
- * listener calls runs after the emission ends, before the outer call returns.
+ * listener calls runs after the emission ends, before the outer call returns, or after the end of
+ * a restore in flight.
  */
 export type NavigatorEventMap<Meta> = {
 	readonly navigate: readonly [match: RouterMatch<Meta>]
 }
 
 /**
- * Represents the `history.state` a `Navigator` writes on a history entry.
+ * Represents the `history.state` a `HistoryDriver` writes on a history entry.
  *
  * @remarks
  * - `index`: the place of the entry in its series, from 0.
- * - `series`: the id of one unbroken count of entries. `start` opens a series on an entry that
- *   holds none, and each pushed entry carries the series on. Two indexes compare only inside one
- *   series.
+ * - `series`: the id of one unbroken count of entries. `start` on an entry that holds none, and a
+ *   `push` from one, open a series; each other entry the driver writes carries the series on. Two
+ *   indexes compare only inside one series.
  */
 export interface NavigatorEntry {
 	readonly index: number
@@ -72,7 +73,8 @@ export interface NavigatorPlace {
  *
  * @remarks
  * - `match`: the match `active` reads, or `undefined` when nothing resolved.
- * - `place`: the place a write returned or a landing reported.
+ * - `place`: the place a push returned or a landing reported, or the driver's `place` at `start`
+ *   and at a hash navigation that kept its entry.
  */
 export interface NavigatorRecord<Meta> {
 	readonly match: RouterMatch<Meta> | undefined
@@ -84,7 +86,7 @@ export interface NavigatorRecord<Meta> {
  *
  * @remarks
  * - `started`: if `true`, the navigator returns to `listening` when the phase ends; if `false`,
- *   to `idle`.
+ *   to `idle`. A restore that ends while `guarding` is `true` goes to the `guarding` phase first.
  * - `guarding`: if `true`, a landing reported during the restore has its verdict pending; if
  *   `false`, no verdict is pending.
  */
@@ -146,11 +148,15 @@ export interface NavigatorDriverInterface {
 	 *
 	 * @remarks
 	 * `land` and `settle` arrive in the order the browser showed the places. `land` never reports
-	 * the driver's own write, its own landing, or a landing equal to `place`. The first landing equal
-	 * to `place` after a `restore` made there fell short reports `settle` with `true`.
+	 * the driver's own write, its own landing at the address restored, or a landing equal to `place`.
+	 * The first landing equal to `place` after a `restore` made there returned `false` or settled
+	 * `false` reports `settle` with `true`.
 	 */
 	readonly emitter: EmitterInterface<NavigatorDriverEventMap>
-	/** Holds the last place written or reported while started, and the live place while stopped. */
+	/**
+	 * Holds the last place written, restored, or reported while started, and the live place while
+	 * stopped.
+	 */
 	readonly place: NavigatorPlace
 	/** Begins observing the browser. */
 	start(): void
@@ -161,8 +167,9 @@ export interface NavigatorDriverInterface {
 	 * `undefined` when nothing was written
 	 *
 	 * @remarks
-	 * `place` holds the place being written before the write begins. When the live place is still
-	 * the one before the call, nothing was written and `place` reverts.
+	 * `place` holds the address being written before the write begins, and the `id` of the entry as
+	 * soon as the driver has it. When the live place is still the one before the call, nothing was
+	 * written and `place` reverts.
 	 */
 	push(url: URL): NavigatorPlace | undefined
 	/**
@@ -195,8 +202,9 @@ export interface NavigatorDriverInterface {
  * - `routes` — the route entries to register once with the shared core
  *   `Router` (each `path` compiled once); specificity decides precedence (tier,
  *   then literal length), and registration order decides only a remaining tie.
- * - `history` — `false` (default, hash mode: `#/…` + `hashchange`, zero
- *   server configuration) or `true` (history mode: `pushState`/`popstate`).
+ * - `history` — `false` (default, hash mode: the path is the `#/…` of the address, zero
+ *   server configuration) or `true` (history mode: the path is `location.pathname`). The
+ *   events the `driver` observes are the same in both modes.
  * - `base` — a history-mode path prefix stripped from `location.pathname`
  *   before matching, and prepended when navigating (`navigate`, link
  *   interception). It is compared in the encoded form `location.pathname`
@@ -211,24 +219,23 @@ export interface NavigatorDriverInterface {
  *   after the navigation was SUPERSEDED (`signal.aborted`), is discarded —
  *   `active` stays unchanged and nothing is emitted. `navigate` and an
  *   intercepted link ask the guard before the URL moves, so a veto leaves the
- *   location unchanged too. A `popstate` or `hashchange` asks the guard for a
- *   landing that matches a route or the `fallback`; where `window.navigation`
- *   exists, one time, and not for the entry and address the navigator last
- *   resolved, pushed, or restored. After a veto there, the navigator moves
- *   the browser back to the entry `active` describes. Without
- *   `window.navigation` it does so only when both entries carry one `series`
- *   ({@link NavigatorEntry}); any other entry leaves the location for the
- *   consumer to reconcile with `active`. `signal` fires when a NEWER
- *   navigation starts (or on `stop`/`destroy`), so a slow async guard can
- *   cancel its own work off it. A throw routes to the `error` handler
- *   described later in this list and vetoes the navigation.
+ *   location unchanged too. `start`, and each landing the `driver` reports except
+ *   one at the entry and address the navigator already recorded, ask
+ *   it one time for the location shown, when that matches a route or the
+ *   `fallback`. After a veto there, the navigator asks the `driver` to
+ *   restore the entry `active` describes. Where the driver cannot, the refused
+ *   location stays shown for the consumer to reconcile with `active`. `signal`
+ *   fires when a NEWER navigation starts (or on `stop`/`destroy`), so a slow
+ *   async guard can cancel its own work off it. A throw routes to the `error`
+ *   handler described later in this list and vetoes the navigation.
  * - `intercept` — opt-in same-origin `<a>` click interception (history mode
  *   only): a plain left-click on a same-origin link inside `base` with no
- *   modifier keys, no `target`, and no `download` attribute is intercepted
- *   into `navigate`; a link outside `base` navigates natively.
+ *   modifier keys, no `target` but `_self`, and no `download` attribute is
+ *   intercepted into `navigate`; a link outside `base` navigates natively.
  * - `driver` — the {@link NavigatorDriverInterface} the navigator writes, restores, and observes
- *   history through. Omitted ⇒ a driver over the History API, on every host. One driver serves
- *   one navigator and is destroyed with it.
+ *   history through. Omitted ⇒ `createHistoryDriver()`, on every host; `createNavigationDriver()`
+ *   needs a host where `supportsNavigation()` is `true`. One driver serves one navigator and is
+ *   destroyed with it.
  * - `sensitive` — forwarded to the underlying `Router` (default `true`).
  * - `on` — initial `NavigatorEventMap` listeners (the Emitter pattern's
  *   similar-surface pin).
@@ -281,14 +288,13 @@ export interface NavigatorInterface<Meta> {
 	readonly active: RouterMatch<Meta> | undefined
 	/**
 	 * Begins listening and resolves the current location — idempotent, so a second call
-	 * is a no-op.
+	 * resolves nothing.
 	 *
 	 * @remarks
-	 * Hash mode binds `hashchange`; history mode binds `popstate` and, where `intercept`
-	 * is set, same-origin link interception. A current history entry that carries no
-	 * {@link NavigatorEntry} gets one as its `history.state`, with `index` 0 and a
-	 * `series` of its own. A call made while a restore is in flight resolves after the restore
-	 * ends. After `destroy`, it does nothing.
+	 * Both modes start the driver; history mode with `intercept` also binds same-origin link
+	 * interception. The default driver replaces the `history.state` of an entry that holds no
+	 * {@link NavigatorEntry} with one at `index` 0 in a `series` of its own. A call made while a
+	 * restore is in flight resolves after the restore ends. After `destroy`, it does nothing.
 	 */
 	start(): void
 	/** Stops listening and aborts any pending guard — idempotent. */
@@ -298,12 +304,13 @@ export interface NavigatorInterface<Meta> {
 	 * mode, the `base`-joined path in history mode) and commits.
 	 *
 	 * @remarks
-	 * The pushed entry's `history.state` is a {@link NavigatorEntry} in the current entry's
-	 * `series`, one past its `index`, or `null` when the current entry carries none. A hash
-	 * navigation to the hash the location shows keeps its entry and resolves directly. Thrown
-	 * when the history-mode path resolves on another origin: a `ContractError` coded
-	 * `pattern`. A call made while a refused landing is being restored waits for the restore to end,
-	 * where `window.navigation` exists. After `destroy`, it does nothing.
+	 * A push a consumer prevents commits nothing. Under the default driver the pushed entry's
+	 * `history.state` is a {@link NavigatorEntry} in the current entry's `series`, one past its
+	 * `index`, or at `index` 0 of another `series` when the current entry holds none. A hash
+	 * navigation to the hash the location shows keeps its entry, unless a consumer wrote that
+	 * address and no event reported it. A history-mode path that resolves on another origin throws a
+	 * `ContractError` coded `pattern`. A call made while a restore is in flight waits for the restore
+	 * to end. After `destroy`, it does nothing.
 	 */
 	navigate(path: string): void
 	/** Stops listening, aborts any pending guard, and tears down the emitter. */
