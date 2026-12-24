@@ -1,13 +1,17 @@
-import type { NavigatorInterface } from '../src/browser/types.js'
+import type { NavigatorDriverInterface, NavigatorInterface } from '../src/browser/types.js'
 import type { PageMeta } from './setupBrowser.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createRecorder, waitForDelay } from '@orkestrel/test'
+import { buildMatrixSubjects, createRecorder, waitForDelay } from '@orkestrel/test'
+import { entryToId } from '../src/browser/helpers.js'
+import { LANDING_AXES } from './setup.js'
 import {
 	DOOR_PATHS,
 	GUARDED_MODES,
 	NavigatorScenarioHarness,
 	TestClickVerdict,
 	buildDoorRoutes,
+	buildLandingCases,
+	buildLostPlace,
 	buildNavigatorMatrixCases,
 	buildNavigatorMatrixScenarios,
 	click,
@@ -15,14 +19,22 @@ import {
 	createScriptedGuard,
 	createStubNavigator,
 	dispatchOnCommit,
+	drainDrivers,
 	drainNavigators,
 	hideNavigation,
+	observeLanding,
+	readEntry,
+	recordDriver,
+	refuseHistory,
+	refuseNavigation,
 	safeClick,
 	setHash,
 	settleHash,
 	settleHistory,
 	startGuardedHistory,
+	startHistoryDriver,
 	startNavigator,
+	traverseHistory,
 	waitForHistory,
 } from './setupBrowser.js'
 
@@ -185,5 +197,112 @@ describe('browser setup helpers', () => {
 		}
 		expect(buildNavigatorMatrixScenarios().length).toBeGreaterThan(0)
 		expect((await buildNavigatorMatrixCases()).length).toBeGreaterThan(0)
+	})
+})
+
+describe('HistoryDriver setup helpers', () => {
+	const drivers: NavigatorDriverInterface[] = []
+	const origin = window.location.origin
+
+	afterEach(() => {
+		drainDrivers(drivers)
+		settleHistory('/')
+	})
+
+	it('makes each read of window.navigation throw until the refusal ends', () => {
+		const present = window.navigation
+		const refusal = refuseNavigation()
+		try {
+			expect(refusal.native).toBe(present)
+			expect(() => window.navigation).toThrow('window.navigation was read')
+		} finally {
+			refusal.end()
+		}
+		expect(window.navigation).toBe(present)
+	})
+
+	it('makes each read of window.history throw until the refusal ends', () => {
+		const present = window.history
+		const refusal = refuseHistory()
+		try {
+			expect(refusal.native).toBe(present)
+			expect(() => window.history).toThrow('window.history was read')
+		} finally {
+			refusal.end()
+		}
+		expect(window.history).toBe(present)
+	})
+
+	it('records land and settle in the order a driver emits them', async () => {
+		const driver = startHistoryDriver(drivers)
+		const { place } = driver
+		const pushed = driver.push(new URL('/b', origin))
+		const recorder = recordDriver(driver)
+		const arrived = waitForHistory('popstate')
+		expect(driver.restore(place)).toBe(true)
+		await arrived
+		await traverseHistory(1)
+		expect(recorder.calls).toEqual([
+			['settle', true],
+			['land', pushed],
+		])
+	})
+
+	it('destroys every tracked driver and empties the array from drainDrivers', () => {
+		const tracked: NavigatorDriverInterface[] = []
+		const started = [startHistoryDriver(tracked), startHistoryDriver(tracked)]
+		drainDrivers(tracked)
+		expect(tracked).toHaveLength(0)
+		expect(started.map((driver) => driver.emitter.destroyed)).toEqual([true, true])
+	})
+
+	it('starts a tracked driver on an entry it names at /a', () => {
+		const driver = startHistoryDriver(drivers)
+		expect(drivers).toEqual([driver])
+		expect(window.location.pathname).toBe('/a')
+		expect(driver.place).toEqual({ id: entryToId(readEntry()), href: `${origin}/a` })
+	})
+
+	it('moves the browser by a distance in either direction from traverseHistory', async () => {
+		settleHistory('/one')
+		window.history.pushState(null, '', '/two')
+		await traverseHistory(-1)
+		expect(window.location.pathname).toBe('/one')
+		await traverseHistory(1)
+		expect(window.location.pathname).toBe('/two')
+	})
+
+	it('reads the NavigatorEntry shown and throws where the entry holds none', () => {
+		window.history.replaceState({ index: 2, series: 'read' }, '')
+		expect(readEntry()).toEqual({ index: 2, series: 'read' })
+		settleHistory('/')
+		expect(() => readEntry()).toThrow('holds no NavigatorEntry')
+	})
+
+	it('builds a place 900 entries past the one shown', () => {
+		window.history.replaceState({ index: 2, series: 'lost' }, '')
+		expect(buildLostPlace('/lost')).toEqual({
+			id: entryToId({ index: 902, series: 'lost' }),
+			href: '/lost',
+		})
+	})
+
+	it('observes one landing of a real driver from observeLanding', async () => {
+		const subject = {
+			flight: 'none',
+			entry: 'unnamed',
+			address: 'different',
+			length: 'changed',
+		}
+		expect(await observeLanding(subject)).toEqual({
+			label: 'none:unnamed:different:changed',
+			subject,
+			observed: { reported: 'reported', ended: 'kept', named: 'named' },
+		})
+	})
+
+	it('observes every combination of LANDING_AXES from buildLandingCases', async () => {
+		const cases = await buildLandingCases()
+		expect(cases.map((entry) => entry.subject)).toEqual(buildMatrixSubjects(LANDING_AXES))
 	})
 })

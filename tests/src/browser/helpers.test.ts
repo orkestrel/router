@@ -1,15 +1,36 @@
 import { describe, expect, it } from 'vitest'
+import { parseJSON } from '@orkestrel/contract'
 import {
 	computeNavigationKey,
+	entryToId,
 	extractHashPath,
 	findAnchor,
 	resolveLocationPath,
 } from '../../../src/browser/helpers.js'
+import { parseNavigatorEntry } from '../../../src/browser/parsers.js'
 import { safeClick } from '../../setupBrowser.js'
 
 // The test mirror of `src/browser/helpers.ts` — the pure browser-navigation primitives:
 // hash → pathname extraction, current-location resolution across both navigation
 // modes, and the click-event → anchor lookup that backs link interception.
+
+describe('entryToId', () => {
+	it('gives two entries one id only when the index and the series are equal', () => {
+		const ids = [
+			entryToId({ index: 1, series: 'a' }),
+			entryToId({ index: 11, series: 'a' }),
+			entryToId({ index: 1, series: '1a' }),
+			entryToId({ index: 1, series: 'b' }),
+		]
+		expect(new Set(ids).size).toBe(4)
+		expect(entryToId({ series: 'a', index: 1 })).toBe(ids[0])
+	})
+
+	it('writes an id parseNavigatorEntry reads back', () => {
+		const entry = { index: 3, series: 'a "quoted" series' }
+		expect(parseNavigatorEntry(parseJSON(entryToId(entry)))).toEqual(entry)
+	})
+})
 
 describe('computeNavigationKey', () => {
 	it('projects the route path through canonical path identity', () => {

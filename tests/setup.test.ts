@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { collectStream, createRecorder } from '@orkestrel/test'
 import {
+	LANDING_AXES,
+	LANDING_SPOKEN,
 	NAVIGATOR_GUARDS,
 	NAVIGATOR_INDEXED,
 	NAVIGATOR_MATCHES,
@@ -276,5 +278,35 @@ describe('matrix table builders, handlers, cost timers, and navigator guards', (
 				NAVIGATOR_SOURCES.length *
 				NAVIGATOR_INDEXED.length,
 		)
+	})
+})
+
+describe('HistoryDriver verification catalogs', () => {
+	it('freezes the condition columns of landing.md with their values', () => {
+		expect(Object.isFrozen(LANDING_AXES)).toBe(true)
+		expect(Object.values(LANDING_AXES).map((values) => Object.isFrozen(values))).toEqual([
+			true,
+			true,
+			true,
+			true,
+		])
+		expect(LANDING_AXES).toEqual({
+			flight: ['none', 'out'],
+			entry: ['expected', 'other index', 'other series', 'unnamed'],
+			address: ['equal', 'different'],
+			length: ['same', 'changed'],
+		})
+	})
+
+	it('grounds each spoken landing term in a condition column', () => {
+		const rationale = 'flight, length, replaced address, another entry'
+		expect(Object.isFrozen(LANDING_SPOKEN)).toBe(true)
+		const grounded = LANDING_SPOKEN.map(([pattern, fields]) => [pattern.test(rationale), ...fields])
+		expect(grounded).toEqual([
+			[true, 'flight'],
+			[true, 'length'],
+			[true, 'address'],
+			[true, 'entry'],
+		])
 	})
 })

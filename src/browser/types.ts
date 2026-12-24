@@ -17,6 +17,7 @@
 //  `Dispatcher` use, never a local re-declaration.
 // ============================================================================
 
+import type { AbortInterface } from '@orkestrel/abort'
 import type { EmitterErrorHandler, EmitterHooks, EmitterInterface } from '@orkestrel/emitter'
 import type { RouteEntry, RouterInterface, RouterMatch } from '@src/core'
 
@@ -32,7 +33,7 @@ import type { RouteEntry, RouterInterface, RouterMatch } from '@src/core'
  * ({@link NavigatorOptions.guard}), and never when a miss's fallback also
  * misses — honest to the one-shared-engine rule: `active` is left `undefined`, nothing emitted.
  * `active` equals the delivered match for every listener of one emission: a `navigate` a
- * listener calls runs in a microtask after the emission ends, so the next emission follows it.
+ * listener calls runs after the emission ends, before the outer call returns.
  */
 export type NavigatorEventMap<Meta> = {
 	readonly navigate: readonly [match: RouterMatch<Meta>]
@@ -50,6 +51,131 @@ export type NavigatorEventMap<Meta> = {
 export interface NavigatorEntry {
 	readonly index: number
 	readonly series: string
+}
+
+/**
+ * Represents one history entry at one address.
+ *
+ * @remarks
+ * - `id`: the driver's name for the entry, or `undefined` for an entry it cannot name.
+ * - `href`: the full address the entry shows.
+ */
+export interface NavigatorPlace {
+	readonly id: string | undefined
+	readonly href: string
+}
+
+/**
+ * Represents what a `Navigator` last resolved and the place it resolved it at.
+ *
+ * @typeParam Meta - The opaque per-route payload the match carries
+ *
+ * @remarks
+ * - `match`: the match `active` reads, or `undefined` when nothing resolved.
+ * - `place`: the place a write returned or a landing reported.
+ */
+export interface NavigatorRecord<Meta> {
+	readonly match: RouterMatch<Meta> | undefined
+	readonly place: NavigatorPlace
+}
+
+/**
+ * Represents the lifecycle state of a `Navigator`.
+ *
+ * @remarks
+ * - `started`: if `true`, the navigator returns to `listening` when the phase ends; if `false`,
+ *   to `idle`.
+ * - `guarding`: if `true`, a landing reported during the restore has its verdict pending; if
+ *   `false`, no verdict is pending.
+ */
+export type NavigatorState =
+	| { readonly phase: 'idle' }
+	| { readonly phase: 'listening' }
+	| { readonly phase: 'guarding'; readonly started: boolean }
+	| { readonly phase: 'restoring'; readonly started: boolean; readonly guarding: boolean }
+	| { readonly phase: 'destroyed' }
+
+/**
+ * Represents one request in the queue of a `Navigator`.
+ *
+ * @typeParam Meta - The opaque per-route payload a judged match carries
+ *
+ * @remarks
+ * - `navigate`: `url` is the address to push.
+ * - `land`: `place` is the place the driver reported.
+ * - `judge`: the guard's verdict on `match`. A `URL` as `target` is pushed when `allowed` is
+ *   `true`; a {@link NavigatorPlace} is already shown. An aborted `handle` voids the verdict.
+ * - `settle`: `landed` is the outcome the driver reported for its restore.
+ */
+export type NavigatorRequest<Meta> =
+	| { readonly operation: 'start' }
+	| { readonly operation: 'stop' }
+	| { readonly operation: 'destroy' }
+	| { readonly operation: 'navigate'; readonly url: URL }
+	| { readonly operation: 'land'; readonly place: NavigatorPlace }
+	| {
+			readonly operation: 'judge'
+			readonly allowed: boolean
+			readonly match: RouterMatch<Meta>
+			readonly target: URL | NavigatorPlace
+			readonly handle: AbortInterface
+	  }
+	| { readonly operation: 'settle'; readonly landed: boolean }
+
+/**
+ * Represents the event map of a {@link NavigatorDriverInterface}.
+ *
+ * @remarks
+ * - `land`: the browser shows `place`.
+ * - `settle`: a restore ended; `landed` is `false` when it reached nothing.
+ */
+export type NavigatorDriverEventMap = {
+	readonly land: readonly [place: NavigatorPlace]
+	readonly settle: readonly [landed: boolean]
+}
+
+/**
+ * Represents the contract between a `Navigator` and the browser history it writes, restores, and
+ * observes.
+ */
+export interface NavigatorDriverInterface {
+	/**
+	 * Holds the observable surface for {@link NavigatorDriverEventMap}.
+	 *
+	 * @remarks
+	 * `land` and `settle` arrive in the order the browser showed the places. `land` never reports
+	 * the driver's own write, its own landing, or a landing equal to `place`.
+	 */
+	readonly emitter: EmitterInterface<NavigatorDriverEventMap>
+	/** Holds the last place written or reported while started, and the live place while stopped. */
+	readonly place: NavigatorPlace
+	/** Begins observing the browser. */
+	start(): void
+	/**
+	 * Pushes an entry at `url`.
+	 *
+	 * @returns The place written, also when a consumer wrote again inside the write, or
+	 * `undefined` when nothing was written
+	 *
+	 * @remarks
+	 * `place` holds the place being written before the write begins. When the live place is still
+	 * the one before the call, nothing was written and `place` reverts.
+	 */
+	push(url: URL): NavigatorPlace | undefined
+	/**
+	 * Begins one traversal to `place`; one runs at a time.
+	 *
+	 * @returns True if the traversal began; false when `place` is not reachable
+	 *
+	 * @remarks
+	 * Each `true` ends in exactly one `settle`, unless `destroy` comes first. An own landing whose
+	 * live address differs from the target reports `settle`, then `land`.
+	 */
+	restore(place: NavigatorPlace): boolean
+	/** Stops reporting `land`; a restore in flight still reports its `settle`. */
+	stop(): void
+	/** Stops observing the browser and tears down the emitter; nothing is reported after it. */
+	destroy(): void
 }
 
 /**
@@ -94,6 +220,9 @@ export interface NavigatorEntry {
  *   only): a plain left-click on a same-origin link inside `base` with no
  *   modifier keys, no `target`, and no `download` attribute is intercepted
  *   into `navigate`; a link outside `base` navigates natively.
+ * - `driver` — the {@link NavigatorDriverInterface} the navigator writes, restores, and observes
+ *   history through. Omitted ⇒ a driver over the History API, on every host. One driver serves
+ *   one navigator and is destroyed with it.
  * - `sensitive` — forwarded to the underlying `Router` (default `true`).
  * - `on` — initial `NavigatorEventMap` listeners (the Emitter pattern's
  *   similar-surface pin).
@@ -112,6 +241,7 @@ export interface NavigatorOptions<Meta> {
 		signal: AbortSignal,
 	) => boolean | Promise<boolean>
 	readonly intercept?: boolean
+	readonly driver?: NavigatorDriverInterface
 	readonly sensitive?: boolean
 	readonly on?: EmitterHooks<NavigatorEventMap<Meta>>
 	readonly error?: EmitterErrorHandler

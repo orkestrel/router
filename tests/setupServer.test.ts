@@ -659,6 +659,7 @@ describe('TLA_CASES', () => {
 		expect(Object.isFrozen(TLA_CASES)).toBe(true)
 		expect(TLA_DIRECTORY.endsWith('tla')).toBe(true)
 		expect(TLA_CASES.map((entry) => entry.name)).toStrictEqual([
+			'historyFlight',
 			'navigatorGuard',
 			'navigatorRestore',
 			'serverResponseStream',

@@ -1952,6 +1952,30 @@ export function omitMatrixCatalogValue(
 /** Declares the bounded TLA-ts concurrency models verified by `tests/tree.test.ts`. */
 export const TLA_CASES: readonly TLACase[] = Object.freeze([
 	{
+		name: 'historyFlight',
+		subjects: ['src/browser/drivers/HistoryDriver.ts'],
+		deadlock: false,
+		invariants: ['ownLandingEndsFlight', 'flightEnds', 'placeIsLive'],
+		states: 64,
+		controls: [
+			{
+				target: 'ownLandingEndsFlight',
+				from: '\tif (state.flight) state.indexes.add(landed + state.offset)\n',
+				to: '',
+			},
+			{
+				target: 'flightEnds',
+				from: '\tstate.timer = true\n',
+				to: '',
+			},
+			{
+				target: 'placeIsLive',
+				from: 'state.offset)\n\tstate.place = landed\n',
+				to: 'state.offset)\n',
+			},
+		],
+	},
+	{
 		name: 'navigatorGuard',
 		subjects: ['src/browser/Navigator.ts'],
 		deadlock: false,

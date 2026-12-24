@@ -1,5 +1,25 @@
-import type { NavigatorInterface, NavigatorOptions } from './types.js'
+import type { NavigatorDriverInterface, NavigatorInterface, NavigatorOptions } from './types.js'
+import { HistoryDriver } from './drivers/HistoryDriver.js'
 import { Navigator } from './Navigator.js'
+
+/**
+ * Creates a {@link NavigatorDriverInterface} over the History API, which every host has.
+ *
+ * @returns A driver that observes nothing until `start()`
+ *
+ * @example
+ * ```ts
+ * import { createHistoryDriver } from '@src/browser'
+ *
+ * const driver = createHistoryDriver()
+ * driver.emitter.on('land', (place) => console.log(place.href))
+ * driver.start()
+ * driver.push(new URL('/tokens', location.href)) // the place written; no `land`
+ * ```
+ */
+export function createHistoryDriver(): NavigatorDriverInterface {
+	return new HistoryDriver()
+}
 
 /**
  * Creates a {@link NavigatorInterface} — the headless History/hash navigation

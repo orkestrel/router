@@ -1,8 +1,27 @@
 import { describe, expect, it } from 'vitest'
-import { createNavigator, Navigator } from '../../../src/browser/index.js'
+import {
+	createHistoryDriver,
+	createNavigator,
+	HistoryDriver,
+	Navigator,
+} from '../../../src/browser/index.js'
 
-// The test mirror of `src/browser/factories.ts` — `createNavigator` returns a working
-// `Navigator` instance.
+// The test mirror of `src/browser/factories.ts` — `createHistoryDriver` returns a stopped
+// `HistoryDriver`, and `createNavigator` returns a working `Navigator` instance.
+
+describe('createHistoryDriver', () => {
+	it('returns a HistoryDriver that writes nothing before start()', () => {
+		const state: unknown = window.history.state
+		const driver = createHistoryDriver()
+		try {
+			expect(driver).toBeInstanceOf(HistoryDriver)
+			expect(driver.place.href).toBe(window.location.href)
+			expect(window.history.state).toEqual(state)
+		} finally {
+			driver.destroy()
+		}
+	})
+})
 
 describe('createNavigator', () => {
 	it('returns a Navigator instance', () => {

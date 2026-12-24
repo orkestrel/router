@@ -1,10 +1,22 @@
-import type { NavigatorEntry, NavigatorInterface, NavigatorOptions } from '../src/browser/types.js'
+import type {
+	NavigatorDriverInterface,
+	NavigatorEntry,
+	NavigatorInterface,
+	NavigatorOptions,
+	NavigatorPlace,
+} from '../src/browser/types.js'
 import type { MatrixCase, RecorderInterface, StateScenario } from '@orkestrel/test'
 import type { NavigatorLifecycleEvent, NavigatorLifecycleState } from './setup.js'
-import { createRecorder, waitForDelay, waitForEvent } from '@orkestrel/test'
+import { buildMatrixSubjects, createRecorder, waitForDelay, waitForEvent } from '@orkestrel/test'
 import { createRouter } from '@src/core'
 import { createEmitter } from '@orkestrel/emitter'
-import { createNavigator } from '../src/browser/index.js'
+import {
+	createHistoryDriver,
+	createNavigator,
+	entryToId,
+	parseNavigatorEntry,
+} from '../src/browser/index.js'
+import { LANDING_AXES } from './setup.js'
 
 // ── Browser-test setup ─────────────────────────────────────────────────────────
 //
@@ -404,6 +416,199 @@ export function hideNavigation(): () => void {
 	return () => {
 		if (descriptor !== undefined) Object.defineProperty(window, 'navigation', descriptor)
 	}
+}
+
+/** Describes the hold {@link refuseNavigation} keeps on `window.navigation`. */
+export interface NavigationRefusal {
+	/** Holds the real object, so a case can listen to what the code under test must not read. */
+	readonly native: Navigation
+	/** Shows the real object at `window.navigation` again. */
+	readonly end: () => void
+}
+
+/**
+ * Makes each read of `window.navigation` throw.
+ *
+ * @returns The real object and the function that ends the refusal
+ */
+export function refuseNavigation(): NavigationRefusal {
+	const native = window.navigation
+	const descriptor = Object.getOwnPropertyDescriptor(window, 'navigation')
+	Object.defineProperty(window, 'navigation', {
+		configurable: true,
+		get: () => {
+			throw new Error('window.navigation was read')
+		},
+	})
+	return {
+		native,
+		end: () => {
+			if (descriptor !== undefined) Object.defineProperty(window, 'navigation', descriptor)
+		},
+	}
+}
+
+/** Describes the hold {@link refuseHistory} keeps on `window.history`. */
+export interface HistoryRefusal {
+	/** Holds the real object. */
+	readonly native: History
+	/** Shows the real object at `window.history` again. */
+	readonly end: () => void
+}
+
+/**
+ * Makes each read of `window.history` throw.
+ *
+ * @returns The real object and the function that ends the refusal
+ */
+export function refuseHistory(): HistoryRefusal {
+	const native = window.history
+	const descriptor = Object.getOwnPropertyDescriptor(window, 'history')
+	Object.defineProperty(window, 'history', {
+		configurable: true,
+		get: () => {
+			throw new Error('window.history was read')
+		},
+	})
+	return {
+		native,
+		end: () => {
+			if (descriptor !== undefined) Object.defineProperty(window, 'history', descriptor)
+		},
+	}
+}
+
+// ── HistoryDriver harness ─────────────────────────────────────────────────────
+
+/** Represents one event of a driver as its name and its payload. */
+export type DriverCall = readonly [event: 'land' | 'settle', value: NavigatorPlace | boolean]
+
+/**
+ * Records both events of a driver in the order they arrive.
+ *
+ * @param driver - The driver to observe
+ * @returns The recorder of its events
+ */
+export function recordDriver(driver: NavigatorDriverInterface): RecorderInterface<DriverCall> {
+	const recorder = createRecorder<DriverCall>()
+	driver.emitter.on('land', (place) => recorder.handler('land', place))
+	driver.emitter.on('settle', (landed) => recorder.handler('settle', landed))
+	return recorder
+}
+
+/**
+ * Destroys and forgets every tracked driver, which also ends the timer of a pending restore.
+ *
+ * @param drivers - The tracked drivers to tear down (emptied in place)
+ */
+export function drainDrivers(drivers: NavigatorDriverInterface[]): void {
+	while (drivers.length > 0) drivers.pop()?.destroy()
+}
+
+/**
+ * Starts a tracked `HistoryDriver` on an entry it names itself at `/a`.
+ *
+ * @param drivers - The tracked drivers the new one joins
+ * @returns The started driver
+ */
+export function startHistoryDriver(drivers: NavigatorDriverInterface[]): NavigatorDriverInterface {
+	settleHistory('/a')
+	const driver = createHistoryDriver()
+	drivers.push(driver)
+	driver.start()
+	return driver
+}
+
+/**
+ * Moves the browser by a distance and waits for the `popstate` of the landing.
+ *
+ * @param offset - The entries to move, negative for backward
+ */
+export async function traverseHistory(offset: number): Promise<void> {
+	const arrived = waitForHistory('popstate')
+	window.history.go(offset)
+	await arrived
+}
+
+/**
+ * Reads the entry the browser shows.
+ *
+ * @returns The entry `history.state` holds
+ */
+export function readEntry(): NavigatorEntry {
+	const entry = parseNavigatorEntry(window.history.state)
+	if (entry === undefined) throw new Error('the entry shown holds no NavigatorEntry')
+	return entry
+}
+
+/**
+ * Builds a place far beyond the last entry, so a restore to it is a `go` the browser drops.
+ *
+ * @param href - The address the place carries
+ * @returns The place, 900 entries past the one shown
+ */
+export function buildLostPlace(href: string): NavigatorPlace {
+	const { index, series } = readEntry()
+	return { id: entryToId({ index: index + 900, series }), href }
+}
+
+/**
+ * Lands a started `HistoryDriver` on one entry of `landing.md` with a real traversal.
+ *
+ * @remarks
+ * The entries are written past the driver, so it first sees each one when the traversal lands. The
+ * restore of an `out` flight is one the browser drops, so the flight stays out until the landing.
+ *
+ * @param subject - One combination of `LANDING_AXES`
+ * @returns The observed case
+ */
+export async function observeLanding(subject: MatrixCase['subject']): Promise<MatrixCase> {
+	const drivers: NavigatorDriverInterface[] = []
+	const driver = startHistoryDriver(drivers)
+	const recorder = recordDriver(driver)
+	try {
+		const { href } = driver.place
+		const own = readEntry()
+		const lost = buildLostPlace(href)
+		// Two writes replace these forward entries, so the length stays equal or falls by two.
+		const forward = ['/f1', '/f2', '/f3', '/f4'].slice(subject.length === 'same' ? 2 : 0)
+		for (const path of forward) window.history.pushState(null, '', path)
+		await traverseHistory(-forward.length)
+		const states = new Map<unknown, NavigatorEntry | null>([
+			['expected', subject.flight === 'out' ? { index: own.index + 900, series: own.series } : own],
+			['other index', { index: own.index + 5, series: own.series }],
+			['other series', { index: own.index, series: 'other' }],
+			['unnamed', null],
+		])
+		const state = states.get(subject.entry)
+		window.history.pushState(state, '', subject.address === 'equal' ? href : '/other')
+		window.history.pushState({ index: own.index + 50, series: own.series }, '', '/z')
+		if (subject.flight === 'out' && !driver.restore(lost)) throw new Error('no restore began')
+		await traverseHistory(-1)
+		const written = JSON.stringify(window.history.state) !== JSON.stringify(state)
+		return {
+			label: Object.values(subject).join(':'),
+			subject,
+			observed: {
+				reported: recorder.calls.some(([event]) => event === 'land') ? 'reported' : 'silent',
+				ended: recorder.calls.some(([, value]) => value === true) ? 'ended' : 'kept',
+				named: written ? 'named' : 'left',
+			},
+		}
+	} finally {
+		drainDrivers(drivers)
+	}
+}
+
+/**
+ * Drives a real `HistoryDriver` through every combination of `LANDING_AXES`.
+ *
+ * @returns The observed cases
+ */
+export async function buildLandingCases(): Promise<readonly MatrixCase[]> {
+	const cases: MatrixCase[] = []
+	for (const subject of buildMatrixSubjects(LANDING_AXES)) cases.push(await observeLanding(subject))
+	return cases
 }
 
 /**

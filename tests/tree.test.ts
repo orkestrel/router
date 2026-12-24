@@ -2,6 +2,7 @@ import * as tla from 'tla'
 import { describe, expect, it } from 'vitest'
 import {
 	appendMatrixConflict,
+	buildMatrixSubjects,
 	collectMatrixOwed,
 	dropMatrixRow,
 	executeScenarios,
@@ -29,6 +30,8 @@ import {
 	scanTLACitations,
 } from '@orkestrel/test/server'
 import {
+	LANDING_AXES,
+	LANDING_SPOKEN,
 	NAVIGATOR_EVENTS,
 	NAVIGATOR_GUARDS,
 	NAVIGATOR_INDEXED,
@@ -60,13 +63,14 @@ import {
 
 const routerMatrix = readMatrix(MATRICES_DIRECTORY, 'router')
 const navigatorMatrix = readMatrix(MATRICES_DIRECTORY, 'navigator')
+const landingMatrix = readMatrix(MATRICES_DIRECTORY, 'landing')
 
 describe('decision matrices under tests/fixtures/matrices/', () => {
-	it('discovers both router and navigator matrices with zero owed backlog', () => {
+	it('discovers the landing, navigator, and router matrices with zero owed backlog', () => {
 		const scopes = listMatrices(MATRICES_DIRECTORY)
 		const all = readMatrices(MATRICES_DIRECTORY)
-		expect(scopes).toEqual(['navigator', 'router'])
-		expect(all).toHaveLength(2)
+		expect(scopes).toEqual(['landing', 'navigator', 'router'])
+		expect(all).toHaveLength(3)
 		expect(collectMatrixOwed(all)).toEqual([])
 	})
 })
@@ -251,6 +255,58 @@ describe('navigator lifecycle matrix', () => {
 
 		const ungrounded = replaceMatrixWhy(navigatorMatrix, 'navigator-1', 'Indexed restore on miss.')
 		expect(scanMatrixSpoken(ungrounded, NAVIGATOR_SPOKEN).length).toBeGreaterThan(0)
+	})
+})
+
+describe('history driver landing matrix', () => {
+	const subjects = buildMatrixSubjects(LANDING_AXES)
+
+	it('passes structural soundness and conflict scans across today and ruled', () => {
+		expect(landingMatrix.findings).toEqual([])
+		expect(renderMatrixFindings(scanMatrix(landingMatrix))).toBe('')
+		expect(scanMatrixConflicts(landingMatrix.rows, 'ruled')).toEqual([])
+		expect(scanMatrixConflicts(landingMatrix.rows, 'today')).toEqual([])
+	})
+
+	it('covers every value in every declared condition catalog', () => {
+		expect(
+			Object.entries(LANDING_AXES).flatMap(([column, values]) =>
+				scanMatrixUnlisted(landingMatrix, column, values),
+			),
+		).toEqual([])
+	})
+
+	it('answers every combination of its axes with zero idle rows', () => {
+		expect(
+			['reported', 'ended', 'named'].flatMap((key) =>
+				scanMatrixSilent(landingMatrix, subjects, key, 'today'),
+			),
+		).toEqual([])
+		expect(renderMatrixFindings(scanMatrixIdle(landingMatrix, subjects, 'today'))).toBe('')
+	})
+
+	it('grounds every spoken rationale term in checked condition columns', () => {
+		expect(renderMatrixFindings(scanMatrixSpoken(landingMatrix, LANDING_SPOKEN))).toBe('')
+	})
+
+	it('catches planted structural, coverage, catalog, and rationale faults', () => {
+		const missing = dropMatrixRow(landingMatrix, 'landing-6')
+		expect(scanMatrixSilent(missing, subjects, 'ended', 'today').length).toBeGreaterThan(0)
+
+		const conflicted = appendMatrixConflict(
+			landingMatrix,
+			'landing-1',
+			'reported',
+			'reported',
+			'landing-9999',
+		)
+		expect(scanMatrix(conflicted).some((finding) => finding.rule === 'conflict')).toBe(true)
+
+		const omitted = omitMatrixCatalogValue(landingMatrix, 'length', 'changed')
+		expect(scanMatrixUnlisted(omitted, 'length', LANDING_AXES.length).length).toBeGreaterThan(0)
+
+		const ungrounded = replaceMatrixWhy(landingMatrix, 'landing-1', 'The length stays the same.')
+		expect(scanMatrixSpoken(ungrounded, LANDING_SPOKEN).length).toBeGreaterThan(0)
 	})
 })
 

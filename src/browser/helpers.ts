@@ -4,8 +4,24 @@
 // — DOM-typed only (`Location`, `Event`, `HTMLAnchorElement`), valid under the
 // `src:browser` scoped isolation check.
 
+import type { NavigatorEntry } from './types.js'
 import type { RouteEntry } from '@src/core'
 import { canonicalizePath } from '@src/core'
+
+/**
+ * Projects a `NavigatorEntry` to the `id` of its `NavigatorPlace`.
+ *
+ * @param entry - The entry to name
+ * @returns The JSON text of the entry, which `parseNavigatorEntry` reads back once parsed
+ *
+ * @example
+ * ```ts
+ * entryToId({ index: 2, series: 'a' }) // '{"index":2,"series":"a"}'
+ * ```
+ */
+export function entryToId(entry: NavigatorEntry): string {
+	return JSON.stringify({ index: entry.index, series: entry.series })
+}
 
 /**
  * Computes the canonical path key a `Navigator` registers a browser navigation

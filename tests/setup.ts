@@ -1119,3 +1119,22 @@ export function buildNavigatorTransitionGuards(): readonly MatrixSubject[] {
 		),
 	)
 }
+
+// ── HistoryDriver verification catalogs ───────────────────────────────────────
+
+/** Lists every condition column of `landing.md` with its values. */
+export const LANDING_AXES = Object.freeze({
+	flight: Object.freeze(['none', 'out'] as const),
+	entry: Object.freeze(['expected', 'other index', 'other series', 'unnamed'] as const),
+	address: Object.freeze(['equal', 'different'] as const),
+	length: Object.freeze(['same', 'changed'] as const),
+})
+
+/** Lists the spoken-rationale grounding pairs checked against `landing.md`. */
+export const LANDING_SPOKEN: ReadonlyArray<readonly [pattern: RegExp, fields: readonly string[]]> =
+	Object.freeze([
+		[/\bflight\b/iu, ['flight']],
+		[/\blength\b/iu, ['length']],
+		[/\breplaced address\b/iu, ['address']],
+		[/\banother entry\b/iu, ['entry']],
+	])
