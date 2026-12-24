@@ -6,9 +6,10 @@ import {
 	extractHashPath,
 	findAnchor,
 	resolveLocationPath,
+	supportsNavigation,
 } from '../../../src/browser/helpers.js'
 import { parseNavigatorEntry } from '../../../src/browser/parsers.js'
-import { safeClick } from '../../setupBrowser.js'
+import { hideNavigation, safeClick } from '../../setupBrowser.js'
 
 // The test mirror of `src/browser/helpers.ts` — the pure browser-navigation primitives:
 // hash → pathname extraction, current-location resolution across both navigation
@@ -29,6 +30,21 @@ describe('entryToId', () => {
 	it('writes an id parseNavigatorEntry reads back', () => {
 		const entry = { index: 3, series: 'a "quoted" series' }
 		expect(parseNavigatorEntry(parseJSON(entryToId(entry)))).toEqual(entry)
+	})
+})
+
+describe('supportsNavigation', () => {
+	it('returns true where window.navigation exists', () => {
+		expect(supportsNavigation()).toBe(true)
+	})
+
+	it('returns false where window.navigation reads undefined', () => {
+		const show = hideNavigation()
+		try {
+			expect(supportsNavigation()).toBe(false)
+		} finally {
+			show()
+		}
 	})
 })
 

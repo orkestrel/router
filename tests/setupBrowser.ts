@@ -12,6 +12,7 @@ import { createRouter } from '@src/core'
 import { createEmitter } from '@orkestrel/emitter'
 import {
 	createHistoryDriver,
+	createNavigationDriver,
 	createNavigator,
 	entryToId,
 	parseNavigatorEntry,
@@ -514,6 +515,22 @@ export function drainDrivers(drivers: NavigatorDriverInterface[]): void {
 export function startHistoryDriver(drivers: NavigatorDriverInterface[]): NavigatorDriverInterface {
 	settleHistory('/a')
 	const driver = createHistoryDriver()
+	drivers.push(driver)
+	driver.start()
+	return driver
+}
+
+/**
+ * Starts a tracked `NavigationDriver` on an entry at `/a`.
+ *
+ * @param drivers - The tracked drivers the new one joins
+ * @returns The started driver
+ */
+export function startNavigationDriver(
+	drivers: NavigatorDriverInterface[],
+): NavigatorDriverInterface {
+	settleHistory('/a')
+	const driver = createNavigationDriver()
 	drivers.push(driver)
 	driver.start()
 	return driver

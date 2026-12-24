@@ -1,5 +1,6 @@
 import type { NavigatorDriverInterface, NavigatorInterface, NavigatorOptions } from './types.js'
 import { HistoryDriver } from './drivers/HistoryDriver.js'
+import { NavigationDriver } from './drivers/NavigationDriver.js'
 import { Navigator } from './Navigator.js'
 
 /**
@@ -19,6 +20,28 @@ import { Navigator } from './Navigator.js'
  */
 export function createHistoryDriver(): NavigatorDriverInterface {
 	return new HistoryDriver()
+}
+
+/**
+ * Creates a {@link NavigatorDriverInterface} over the Navigation API of the browser.
+ *
+ * @remarks
+ * Throws a `ContractError` on a host without `window.navigation`; ask `supportsNavigation` first.
+ *
+ * @returns A driver that observes nothing until `start()`
+ *
+ * @example
+ * ```ts
+ * import { createNavigationDriver } from '@src/browser'
+ *
+ * const driver = createNavigationDriver()
+ * driver.emitter.on('land', (place) => console.log(place.href))
+ * driver.start()
+ * driver.push(new URL('/tokens', location.href)) // the place written; no `land`
+ * ```
+ */
+export function createNavigationDriver(): NavigatorDriverInterface {
+	return new NavigationDriver()
 }
 
 /**

@@ -2,6 +2,7 @@ import type { NavigatorDriverInterface, NavigatorInterface } from '../src/browse
 import type { PageMeta } from './setupBrowser.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildMatrixSubjects, createRecorder, waitForDelay } from '@orkestrel/test'
+import { NavigationDriver } from '../src/browser/drivers/NavigationDriver.js'
 import { entryToId } from '../src/browser/helpers.js'
 import { LANDING_AXES } from './setup.js'
 import {
@@ -33,6 +34,7 @@ import {
 	settleHistory,
 	startGuardedHistory,
 	startHistoryDriver,
+	startNavigationDriver,
 	startNavigator,
 	traverseHistory,
 	waitForHistory,
@@ -200,7 +202,7 @@ describe('browser setup helpers', () => {
 	})
 })
 
-describe('HistoryDriver setup helpers', () => {
+describe('driver setup helpers', () => {
 	const drivers: NavigatorDriverInterface[] = []
 	const origin = window.location.origin
 
@@ -261,6 +263,18 @@ describe('HistoryDriver setup helpers', () => {
 		expect(drivers).toEqual([driver])
 		expect(window.location.pathname).toBe('/a')
 		expect(driver.place).toEqual({ id: entryToId(readEntry()), href: `${origin}/a` })
+	})
+
+	it('starts a tracked NavigationDriver on an entry at /a', () => {
+		const driver = startNavigationDriver(drivers)
+		expect(drivers).toEqual([driver])
+		expect(driver).toBeInstanceOf(NavigationDriver)
+		expect(driver.place).toEqual({
+			id: window.navigation.currentEntry?.key,
+			href: `${origin}/a`,
+		})
+		window.history.pushState(null, '', '/e')
+		expect(driver.place.href).toBe(`${origin}/a`)
 	})
 
 	it('moves the browser by a distance in either direction from traverseHistory', async () => {

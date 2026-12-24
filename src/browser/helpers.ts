@@ -24,6 +24,20 @@ export function entryToId(entry: NavigatorEntry): string {
 }
 
 /**
+ * Checks whether the host has the Navigation API, which a `NavigationDriver` needs.
+ *
+ * @returns True if `window.navigation` exists; false otherwise, also on a host with no `window`
+ *
+ * @example
+ * ```ts
+ * const driver = supportsNavigation() ? createNavigationDriver() : createHistoryDriver()
+ * ```
+ */
+export function supportsNavigation(): boolean {
+	return typeof window !== 'undefined' && window.navigation !== undefined
+}
+
+/**
  * Computes the canonical path key a `Navigator` registers a browser navigation
  * route under.
  *
