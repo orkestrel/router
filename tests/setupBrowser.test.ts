@@ -3,11 +3,15 @@ import type { PageMeta } from './setupBrowser.js'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildMatrixSubjects, createRecorder, waitForDelay } from '@orkestrel/test'
 import { NavigationDriver } from '../src/browser/drivers/NavigationDriver.js'
+import { createHistoryDriver } from '../src/browser/factories.js'
 import { entryToId } from '../src/browser/helpers.js'
 import { LANDING_AXES, NAVIGATOR_STATES } from './setup.js'
 import {
 	DOOR_PATHS,
+	GUARDED_DRIVERS,
 	GUARDED_MODES,
+	GUARDED_ROWS,
+	GUARD_ROUTES,
 	NavigatorScenarioHarness,
 	RecordingDriver,
 	TestClickVerdict,
@@ -18,6 +22,7 @@ import {
 	buildNavigatorMatrixScenarios,
 	click,
 	createAnchor,
+	createNavigationNavigator,
 	createScriptedGuard,
 	createStubNavigator,
 	dispatchOnCommit,
@@ -27,6 +32,7 @@ import {
 	hideNavigation,
 	observeLanding,
 	readEntry,
+	readPosition,
 	recordDriver,
 	refuseHistory,
 	refuseNavigation,
@@ -38,6 +44,7 @@ import {
 	startGuardedHistory,
 	startHistoryDriver,
 	startNavigationDriver,
+	startNavigationNavigator,
 	startNavigator,
 	traverseHistory,
 	waitForHistory,
@@ -160,6 +167,70 @@ describe('browser setup helpers', () => {
 		expect(guarded.active?.path).toBe('/b')
 		expect(read()).toBe('/b')
 		drainNavigators(pageNavigators)
+	})
+
+	it.for(GUARDED_DRIVERS)(
+		'starts, creates, and reads navigators over a $name',
+		async ({ name, create, launch, startHistory, startHash, readState }) => {
+			const pageNavigators: Array<NavigatorInterface<PageMeta>> = []
+			settleHistory('/a')
+			const launched = launch(pageNavigators, GUARD_ROUTES, { history: true })
+			launched.navigate('/b')
+			expect(readState()).toMatchObject({ index: 1 })
+			// Only a `HistoryDriver` writes a state on the entry it pushes.
+			expect(window.history.state === null).toBe(name === 'NavigationDriver')
+			const created = create({ routes: GUARD_ROUTES, history: true })
+			created.navigate('/c')
+			expect(window.history.state === null).toBe(name === 'NavigationDriver')
+			created.destroy()
+			for (const begin of [startHistory, startHash]) {
+				const guarded = await begin(pageNavigators, () => true, ['/b', '/c'])
+				expect(guarded.active?.path).toBe('/c')
+				expect(readState()).toMatchObject({ index: 2 })
+				expect(window.history.state === null).toBe(name === 'NavigationDriver')
+				drainNavigators(pageNavigators)
+			}
+		},
+	)
+
+	it('lists each location mode on each driver, the default driver first', () => {
+		expect(GUARDED_ROWS.map(({ name, mode }) => `${name} ${mode}`)).toEqual([
+			'HistoryDriver history',
+			'HistoryDriver hash',
+			'NavigationDriver history',
+			'NavigationDriver hash',
+		])
+	})
+
+	it.for(GUARDED_ROWS)('starts a guarded navigator in $mode mode over a $name', async (row) => {
+		const pageNavigators: Array<NavigatorInterface<PageMeta>> = []
+		await row.start(pageNavigators, () => true, ['/b'])
+		expect(row.read()).toBe('/b')
+		expect(window.history.state === null).toBe(row.name === 'NavigationDriver')
+		drainNavigators(pageNavigators)
+	})
+
+	it('replaces the driver of the options with a NavigationDriver', () => {
+		const pageNavigators: Array<NavigatorInterface<PageMeta>> = []
+		settleHistory('/a')
+		const driver = createHistoryDriver()
+		pageNavigators.push(createNavigationNavigator({ routes: GUARD_ROUTES, history: true, driver }))
+		startNavigationNavigator(pageNavigators, GUARD_ROUTES, { history: true, driver })
+		expect(window.history.state).toBeNull()
+		drainNavigators(pageNavigators)
+		expect(driver.emitter.destroyed).toBe(false)
+		driver.destroy()
+	})
+
+	it('reads the distance from the nearest entry at a path, and throws where none is behind', () => {
+		settleHistory('/a')
+		expect(readPosition('/a')).toBe(0)
+		window.history.pushState(null, '', '/b')
+		window.history.pushState(null, '', '/c')
+		expect(readPosition('/a')).toBe(2)
+		window.history.pushState(null, '', '#/a')
+		expect(readPosition('/a')).toBe(0)
+		expect(() => readPosition('/never')).toThrow('no entry up to the one shown is at /never')
 	})
 
 	it('dispatches one event at the commit of the awaited entry', async () => {

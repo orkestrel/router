@@ -16,14 +16,13 @@ import {
 	ENCODED_BASES,
 	ENCODED_HASHES,
 	GUARD_ROUTES,
-	GUARDED_MODES,
+	GUARDED_DRIVERS,
+	GUARDED_ROWS,
 	HASH_ROUTES,
 	buildDoorRoutes,
 	createAnchor,
 	createScriptedGuard,
 	dispatchOnCommit,
-	startGuardedHistory,
-	startGuardedHash,
 	startNavigator,
 	drainNavigators,
 	fillHistory,
@@ -332,23 +331,19 @@ describe('Navigator', () => {
 		})
 	})
 
-	describe('guard matrix', () => {
+	describe.for(GUARDED_DRIVERS)('guard matrix$over', ({ create, launch }) => {
 		it('commits when the guard synchronously allows', async () => {
 			await setHash('#/tokens')
-			const navigator = startNavigator(
-				navigators,
-				[{ path: '/tokens', meta: { page: 'tokens' } }],
-				{
-					guard: () => true,
-				},
-			)
+			const navigator = launch(navigators, [{ path: '/tokens', meta: { page: 'tokens' } }], {
+				guard: () => true,
+			})
 			await waitForDelay() // the guard's verdict is always awaited, even when returned synchronously
 			expect(navigator.active?.path).toBe('/tokens')
 		})
 
 		it('vetoes synchronously — active stays unchanged, nothing emitted', async () => {
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/tokens', meta: { page: 'tokens' } }],
 				guard: () => false,
 				on: { navigate: recorder.handler },
@@ -362,13 +357,9 @@ describe('Navigator', () => {
 
 		it('commits after an async allow', async () => {
 			const deferred = Promise.withResolvers<boolean>()
-			const navigator = startNavigator(
-				navigators,
-				[{ path: '/tokens', meta: { page: 'tokens' } }],
-				{
-					guard: () => deferred.promise,
-				},
-			)
+			const navigator = launch(navigators, [{ path: '/tokens', meta: { page: 'tokens' } }], {
+				guard: () => deferred.promise,
+			})
 			expect(navigator.active).toBeUndefined() // guard still pending
 			deferred.resolve(true)
 			await waitForDelay()
@@ -378,7 +369,7 @@ describe('Navigator', () => {
 		it('discards an async veto — active stays unchanged, nothing emitted', async () => {
 			const deferred = Promise.withResolvers<boolean>()
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/tokens', meta: { page: 'tokens' } }],
 				guard: () => deferred.promise,
 				on: { navigate: recorder.handler },
@@ -394,7 +385,7 @@ describe('Navigator', () => {
 		it('discards a slow guard for navigation A when navigation B lands first', async () => {
 			const first = Promise.withResolvers<boolean>()
 			const seenAborted: boolean[] = []
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [
 					{ path: '/a', meta: { page: 'a' } },
 					{ path: '/b', meta: { page: 'b' } },
@@ -427,7 +418,7 @@ describe('Navigator', () => {
 			const deferred = Promise.withResolvers<boolean>()
 			const seenAborted: boolean[] = []
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/a', meta: { page: 'a' } }],
 				history: true,
 				fallback: '/ghost',
@@ -453,7 +444,7 @@ describe('Navigator', () => {
 		it('vetoes and routes to the error handler when a guard throws', async () => {
 			const errors: Array<[error: unknown, event: string]> = []
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/tokens', meta: { page: 'tokens' } }],
 				guard: () => {
 					throw new Error('guard exploded')
@@ -476,7 +467,7 @@ describe('Navigator', () => {
 		it('vetoes without emitting when an async guard rejects', async () => {
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
 			const errors: unknown[] = []
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/tokens', meta: { page: 'tokens' } }],
 				guard: () => Promise.reject(new Error('async guard rejected')),
 				on: { navigate: recorder.handler },
@@ -494,7 +485,7 @@ describe('Navigator', () => {
 			const errors: unknown[] = []
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
 			const rejected = Promise.withResolvers<boolean>()
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [
 					{ path: '/a', meta: { page: 'a' } },
 					{ path: '/b', meta: { page: 'b' } },
@@ -526,7 +517,7 @@ describe('Navigator', () => {
 		it('suppresses error surfacing when an async guard rejects after destroy aborts its signal', async () => {
 			const errors: unknown[] = []
 			const rejected = Promise.withResolvers<boolean>()
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/a', meta: { page: 'a' } }],
 				guard: (_to, _from, signal) => {
 					signal.addEventListener(
@@ -551,7 +542,7 @@ describe('Navigator', () => {
 
 		it('receives from as undefined on the very first navigation', () => {
 			const seen: Array<RouterMatch<PageMeta> | undefined> = []
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [{ path: '/tokens', meta: { page: 'tokens' } }],
 				guard: (_to, from) => {
 					seen.push(from)
@@ -565,7 +556,7 @@ describe('Navigator', () => {
 
 		it('receives the previous active match as from on a second navigation', async () => {
 			const seen: Array<RouterMatch<PageMeta> | undefined> = []
-			const navigator = createNavigator<PageMeta>({
+			const navigator = create({
 				routes: [
 					{ path: '/tokens', meta: { page: 'tokens' } },
 					{ path: '/palette', meta: { page: 'palette' } },
@@ -631,12 +622,12 @@ describe('Navigator', () => {
 		})
 	})
 
-	describe('the guard runs before the URL moves', () => {
+	describe.for(GUARDED_DRIVERS)('the guard runs before the URL moves$over', ({ launch }) => {
 		it('leaves location, history length, and active unchanged in history mode when navigate is vetoed', async () => {
 			settleHistory('/a')
 			const verdict = Promise.withResolvers<boolean>()
 			const seen: string[] = []
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: true,
 				guard: (to) => {
 					seen.push(`${to.path} at ${window.location.pathname}`)
@@ -658,7 +649,7 @@ describe('Navigator', () => {
 		it('moves the URL after the verdict in history mode when navigate is allowed', async () => {
 			settleHistory('/a')
 			const verdict = Promise.withResolvers<boolean>()
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: true,
 				guard: (to) => (to.path === '/b' ? verdict.promise : true),
 			})
@@ -675,7 +666,7 @@ describe('Navigator', () => {
 			await setHash('#/a')
 			const verdict = Promise.withResolvers<boolean>()
 			const seen: string[] = []
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				guard: (to) => {
 					seen.push(`${to.path} at ${window.location.hash}`)
 					return to.path === '/b' ? verdict.promise : true
@@ -697,7 +688,7 @@ describe('Navigator', () => {
 			await setHash('#/a')
 			const verdict = Promise.withResolvers<boolean>()
 			const seen: string[] = []
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				guard: (to) => {
 					seen.push(to.path)
 					return to.path === '/b' ? verdict.promise : true
@@ -716,7 +707,7 @@ describe('Navigator', () => {
 		it('refuses a path on another origin before the guard runs in history mode', () => {
 			settleHistory('/a')
 			const seen: string[] = []
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: true,
 				guard: (to) => {
 					seen.push(to.path)
@@ -732,12 +723,14 @@ describe('Navigator', () => {
 		})
 	})
 
-	describe('a veto after the browser moved the URL', () => {
+	describe.for(GUARDED_DRIVERS)('a veto after the browser moved the URL$over', (driver) => {
+		const { launch, startHistory, startHash, readState } = driver
+
 		it('moves the location back to the entry active describes in history mode on a popstate veto', async () => {
 			settleHistory('/a')
 			const blocked = new Set<string>()
 			const seen: string[] = []
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: true,
 				guard: (to) => {
 					seen.push(to.path)
@@ -767,7 +760,7 @@ describe('Navigator', () => {
 		it('moves the hash back to the entry active describes in hash mode on a hashchange veto', async () => {
 			await setHash('#/a')
 			const blocked = new Set<string>()
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				guard: (to) => !blocked.has(to.path),
 			})
 			await waitForDelay()
@@ -789,7 +782,7 @@ describe('Navigator', () => {
 			// The driver names a link's entry by the length its push changes.
 			await reserveHistory(2)
 			await setHash('#/a')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				guard: (to) => to.path !== '/b',
 			})
 			await waitForDelay()
@@ -818,7 +811,7 @@ describe('Navigator', () => {
 					['/d 0', verdict.promise],
 				]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const length = window.history.length
 			const arrived = waitForHistory('popstate')
 			window.history.back()
@@ -832,7 +825,7 @@ describe('Navigator', () => {
 			const signal = scripted.recorder.calls.find(([path]) => path === '/d')?.[1]
 			expect(navigator.active?.path).toBe('/d')
 			expect(window.location.pathname).toBe('/d')
-			expect(window.history.state).toMatchObject({ index: 3 })
+			expect(readState()).toMatchObject({ index: 3 })
 			expect(window.history.length).toBe(length + 1)
 			expect(signal?.aborted).toBe(false)
 		})
@@ -842,7 +835,7 @@ describe('Navigator', () => {
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([['/b 1', verdict.promise]]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const events = createRecorder<readonly [RouterMatch<PageMeta>]>()
 			navigator.emitter.on('navigate', events.handler)
 			const arrived = waitForHistory('popstate')
@@ -870,7 +863,7 @@ describe('Navigator', () => {
 					['/d 0', verdict.promise],
 				]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const length = window.history.length
 			const arrived = waitForHistory('popstate')
 			window.history.go(-2)
@@ -884,7 +877,7 @@ describe('Navigator', () => {
 			const signal = scripted.recorder.calls.find(([path]) => path === '/d')?.[1]
 			expect(navigator.active?.path).toBe('/d')
 			expect(window.location.pathname).toBe('/d')
-			expect(window.history.state).toMatchObject({ index: 3 })
+			expect(readState()).toMatchObject({ index: 3 })
 			expect(window.history.length).toBe(length + 1)
 			expect(signal?.aborted).toBe(false)
 		})
@@ -898,7 +891,7 @@ describe('Navigator', () => {
 					['/d 0', verdict.promise],
 				]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const arrived = waitForHistory('popstate')
 			window.history.back()
 			await arrived
@@ -926,7 +919,7 @@ describe('Navigator', () => {
 					['/b 2', later.promise],
 				]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const refused = waitForHistory('popstate')
 			window.history.back()
 			await refused
@@ -935,7 +928,7 @@ describe('Navigator', () => {
 			await restored
 			verdict.resolve(true)
 			await waitForDelay()
-			expect(window.history.state).toMatchObject({ index: 3 })
+			expect(readState()).toMatchObject({ index: 3 })
 			const arrived = waitForHistory('popstate')
 			window.history.back()
 			await arrived
@@ -958,7 +951,7 @@ describe('Navigator', () => {
 					['/a 1', verdict.promise],
 				]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const arrived = waitForHistory('popstate')
 			window.history.back()
 			await arrived
@@ -967,7 +960,7 @@ describe('Navigator', () => {
 				'the waiting navigate pushes /d',
 				() => window.location.pathname === '/d',
 			)
-			expect(window.history.state).toMatchObject({ index: 3 })
+			expect(readState()).toMatchObject({ index: 3 })
 			window.history.pushState(null, '', `${window.location.pathname}#app`)
 			navigator.navigate('/a')
 			const landed = waitForHistory('popstate')
@@ -986,10 +979,10 @@ describe('Navigator', () => {
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([['/a 1', verdict.promise]]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			navigator.navigate('/d')
 			await waitForDelay()
-			expect(window.history.state).toMatchObject({ index: 3 })
+			expect(readState()).toMatchObject({ index: 3 })
 			window.history.pushState(null, '', `${window.location.pathname}#app`)
 			navigator.navigate('/a')
 			const landed = waitForHistory('popstate')
@@ -1011,7 +1004,7 @@ describe('Navigator', () => {
 					['/a 1', verdict.promise],
 				]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			const arrived = waitForHistory('popstate')
 			window.history.back()
 			await arrived
@@ -1039,7 +1032,7 @@ describe('Navigator', () => {
 			const scripted = createScriptedGuard(
 				new Map<string, boolean | Promise<boolean>>([['/a 1', verdict.promise]]),
 			)
-			const navigator = await startGuardedHistory(navigators, scripted.guard)
+			const navigator = await startHistory(navigators, scripted.guard)
 			navigator.stop()
 			navigator.start()
 			await waitForDelay()
@@ -1059,7 +1052,7 @@ describe('Navigator', () => {
 		it('ends on the allowed entry when three Back presses in one task are refused, allowed, and refused in history mode', async () => {
 			const seen: string[] = []
 			const blocked = new Set<string>()
-			const navigator = await startGuardedHistory(
+			const navigator = await startHistory(
 				navigators,
 				(to) => {
 					seen.push(to.path)
@@ -1082,7 +1075,7 @@ describe('Navigator', () => {
 		it('starts one restore at a time when an event reads the landing of the first one in history mode', async () => {
 			const blocked = new Set<string>()
 			const seen: string[] = []
-			const navigator = await startGuardedHistory(
+			const navigator = await startHistory(
 				navigators,
 				(to) => {
 					seen.push(to.path)
@@ -1106,7 +1099,7 @@ describe('Navigator', () => {
 		it('resolves a hash that location.replace writes over the active entry one time in hash mode', async () => {
 			settleHistory('#/a')
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
-			const navigator = startNavigator(navigators, GUARD_ROUTES)
+			const navigator = launch(navigators, GUARD_ROUTES)
 			navigator.navigate('/c')
 			navigator.emitter.on('navigate', recorder.handler)
 			const changed = waitForHistory('hashchange')
@@ -1133,7 +1126,7 @@ describe('Navigator', () => {
 				const scripted = createScriptedGuard(
 					new Map<string, boolean | Promise<boolean>>([['/d 0', verdict.promise], ...plan]),
 				)
-				const navigator = await startGuardedHash(navigators, scripted.guard)
+				const navigator = await startHash(navigators, scripted.guard)
 				const landed = new AbortController()
 				window.navigation.addEventListener(
 					'currententrychange',
@@ -1159,7 +1152,7 @@ describe('Navigator', () => {
 		it('settles on the active entry after two Back presses in one task when the guard refuses every landing in history mode', async () => {
 			const blocked = new Set<string>()
 			const seen: string[] = []
-			const navigator = await startGuardedHistory(
+			const navigator = await startHistory(
 				navigators,
 				(to) => {
 					seen.push(to.path)
@@ -1186,7 +1179,7 @@ describe('Navigator', () => {
 		it('asks the guard for another entry an arrival reaches while a restore is under way in history mode', async () => {
 			const blocked = new Set<string>()
 			const seen: string[] = []
-			await startGuardedHistory(navigators, (to) => {
+			await startHistory(navigators, (to) => {
 				seen.push(to.path)
 				return !blocked.has(to.path)
 			})
@@ -1201,7 +1194,7 @@ describe('Navigator', () => {
 		it('restores the active location after a navigate to the hash a restore lands on in hash mode', async () => {
 			await setHash('#/a')
 			const blocked = new Set<string>()
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				guard: (to) => !blocked.has(to.path),
 			})
 			await waitForDelay()
@@ -1233,13 +1226,17 @@ describe('Navigator', () => {
 	})
 
 	// No event ends the last traversal of a case, so a case that proves a count or an absence waits 250 ms.
-	describe.for(GUARDED_MODES)('a restore by entry key in $mode mode', ({ event, start, read }) => {
-		// The default driver reads no `window.navigation`, so each read of it throws in this section. A
+	describe.for(GUARDED_ROWS)('a restore by entry key in $mode mode$over', (row) => {
+		const { name, event, start, launch, read, readState } = row
+		// An empty list registers no case, so each list registers its cases on one driver alone.
+		const historyRows = [name].filter((driver) => driver === 'HistoryDriver')
+		const navigationRows = [name].filter((driver) => driver === 'NavigationDriver')
+		// The default driver reads no `window.navigation`, so each read of it throws in its rows. A
 		// case that binds a Navigation event of its own ends the refusal first.
 		const refusals: NavigationRefusal[] = []
 
 		beforeEach(() => {
-			refusals.push(refuseNavigation())
+			if (name === 'HistoryDriver') refusals.push(refuseNavigation())
 		})
 
 		afterEach(() => {
@@ -1412,7 +1409,7 @@ describe('Navigator', () => {
 				expect(seen).toEqual([`/d at ${landing}`])
 				expect(read()).toBe('/d')
 				expect(navigator.active?.path).toBe('/d')
-				expect(window.history.state).toMatchObject({ index })
+				expect(readState()).toMatchObject({ index })
 				expect(recorder.calls.map(([match]) => match.path)).toEqual(['/d'])
 			},
 		)
@@ -1477,7 +1474,7 @@ describe('Navigator', () => {
 				navigator.navigate('/d')
 				await waitForDelay(250)
 				expect(read()).toBe('/d')
-				expect(window.history.state).toMatchObject({ index })
+				expect(readState()).toMatchObject({ index })
 				expect(navigator.active?.path).toBe('/d')
 			},
 		)
@@ -1512,7 +1509,7 @@ describe('Navigator', () => {
 
 		it('keeps an entry a navigate listener pushes on an arrival where no guard is set', async () => {
 			settleHistory(event === 'popstate' ? '/a' : '#/a')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: event === 'popstate',
 			})
 			navigator.navigate('/b')
@@ -1529,7 +1526,7 @@ describe('Navigator', () => {
 
 		it('keeps an entry a navigate listener pushes on the first start where no guard is set', async () => {
 			settleHistory(event === 'popstate' ? '/a' : '#/a')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: event === 'popstate',
 				on: {
 					navigate: () => {
@@ -1582,23 +1579,46 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/a')
 		})
 
-		it('runs the navigate that waited for a restore a consumer push drops when the traversal limit ends it', async () => {
-			const scripted = createScriptedGuard(new Map([['/b 1', false]]))
-			const navigator = await start(navigators, scripted.guard)
-			const arrived = waitForHistory(event)
-			window.history.back()
-			await arrived
-			navigator.navigate('/d')
-			window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
-			await waitForDelay(250)
-			expect(read()).toBe('/e')
-			await waitForCondition('the waiting navigate commits', () => read() === '/d', {
-				budget: TRAVERSAL_LIMIT * 2,
-			})
-			expect(navigator.active?.path).toBe('/d')
-			// The consumer's entry holds no series, so the push opens one.
-			expect(window.history.state).toEqual({ index: 0, series: expect.any(String) })
-		})
+		// The History API reports no lost traversal, and the Navigation API rejects it at once.
+		it.for(historyRows)(
+			'runs the navigate that waited for a restore a consumer push drops when the traversal limit ends it',
+			async () => {
+				const scripted = createScriptedGuard(new Map([['/b 1', false]]))
+				const navigator = await start(navigators, scripted.guard)
+				const arrived = waitForHistory(event)
+				window.history.back()
+				await arrived
+				navigator.navigate('/d')
+				window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+				await waitForDelay(250)
+				expect(read()).toBe('/e')
+				await waitForCondition('the waiting navigate commits', () => read() === '/d', {
+					budget: TRAVERSAL_LIMIT * 2,
+				})
+				expect(navigator.active?.path).toBe('/d')
+				// The consumer's entry holds no series, so the push opens one.
+				expect(window.history.state).toEqual({ index: 0, series: expect.any(String) })
+			},
+		)
+
+		it.for(navigationRows)(
+			'runs the navigate that waited for a restore a consumer push drops when the browser rejects it',
+			async () => {
+				const scripted = createScriptedGuard(new Map([['/b 1', false]]))
+				const navigator = await start(navigators, scripted.guard)
+				const arrived = waitForHistory(event)
+				window.history.back()
+				await arrived
+				navigator.navigate('/d')
+				window.history.pushState(null, '', event === 'hashchange' ? '#/e' : '/e')
+				// The budget ends before `TRAVERSAL_LIMIT`.
+				await waitForCondition('the waiting navigate commits', () => read() === '/d', {
+					budget: TRAVERSAL_LIMIT / 2,
+				})
+				expect(navigator.active?.path).toBe('/d')
+				expect(window.history.state).toBeNull()
+			},
+		)
 
 		it('leaves an entry a consumer pushed during a backward restore', async () => {
 			const navigator = await start(
@@ -1628,15 +1648,33 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/c')
 		})
 
-		it('leaves a refused entry the navigator did not write when its push kept the history length', async () => {
-			fillHistory()
-			const navigator = await start(navigators, (to) => to.path !== '/d')
-			window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
-			window.dispatchEvent(new Event(event))
-			await waitForDelay(250)
-			expect(read()).toBe('/d')
-			expect(navigator.active?.path).toBe('/c')
-		})
+		// Only a `HistoryDriver` names an entry of another writer by the length.
+		it.for(historyRows)(
+			'leaves a refused entry the navigator did not write when its push kept the history length',
+			async () => {
+				fillHistory()
+				const navigator = await start(navigators, (to) => to.path !== '/d')
+				window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
+				window.dispatchEvent(new Event(event))
+				await waitForDelay(250)
+				expect(read()).toBe('/d')
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
+
+		it.for(navigationRows)(
+			'moves off a refused entry the navigator did not write when its push kept the history length',
+			async () => {
+				fillHistory()
+				const navigator = await start(navigators, (to) => to.path !== '/d')
+				const { length } = window.history
+				window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
+				expect(window.history.length).toBe(length)
+				window.dispatchEvent(new Event(event))
+				await waitForCondition('the active entry is restored', () => read() === '/c')
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
 
 		it('leaves an entry a consumer pushed after a refused navigate', async () => {
 			const navigator = await start(navigators, (to) => to.path !== '/d')
@@ -1763,42 +1801,48 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/e')
 		})
 
-		it('restores through history.go where window.navigation is absent', async () => {
-			const show = hideNavigation()
-			try {
-				// Each push keeps the length, so the driver cannot name the entry the consumer pushes.
-				fillHistory()
-				const blocked = new Set<string>()
-				const seen: string[] = []
-				const navigator = await start(navigators, (to) => {
-					seen.push(to.path)
-					return !blocked.has(to.path)
-				})
-				blocked.add('/a').add('/d')
-				seen.length = 0
-				window.history.go(-2)
-				await waitForDelay(250)
-				expect(seen).toEqual(['/a'])
-				expect(read()).toBe('/c')
-				expect(navigator.active?.path).toBe('/c')
-				window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
-				window.dispatchEvent(new Event(event))
-				await waitForDelay(250)
-				expect(read()).toBe('/d')
-				expect(navigator.active?.path).toBe('/c')
-			} finally {
-				show()
-			}
-		})
-
-		it.for([
-			{ presses: 'two Back presses', offsets: [-1, -1], asked: ['/b', '/a'] },
-			{
-				presses: 'two Back presses and a Forward press',
-				offsets: [-1, -1, 1],
-				asked: ['/b', '/a', '/b'],
+		// A `NavigationDriver` cannot be constructed where `window.navigation` is absent.
+		it.for(historyRows)(
+			'restores through history.go where window.navigation is absent',
+			async () => {
+				const show = hideNavigation()
+				try {
+					// Each push keeps the length, so the driver cannot name the entry the consumer pushes.
+					fillHistory()
+					const blocked = new Set<string>()
+					const seen: string[] = []
+					const navigator = await start(navigators, (to) => {
+						seen.push(to.path)
+						return !blocked.has(to.path)
+					})
+					blocked.add('/a').add('/d')
+					seen.length = 0
+					window.history.go(-2)
+					await waitForDelay(250)
+					expect(seen).toEqual(['/a'])
+					expect(read()).toBe('/c')
+					expect(navigator.active?.path).toBe('/c')
+					window.history.pushState(null, '', event === 'hashchange' ? '#/d' : '/d')
+					window.dispatchEvent(new Event(event))
+					await waitForDelay(250)
+					expect(read()).toBe('/d')
+					expect(navigator.active?.path).toBe('/c')
+				} finally {
+					show()
+				}
 			},
-		])(
+		)
+
+		it.for(
+			[
+				{ presses: 'two Back presses', offsets: [-1, -1], asked: ['/b', '/a'] },
+				{
+					presses: 'two Back presses and a Forward press',
+					offsets: [-1, -1, 1],
+					asked: ['/b', '/a', '/b'],
+				},
+			].filter(() => name === 'HistoryDriver'),
+		)(
 			'rests on the active entry after $presses are refused in one task where window.navigation is absent',
 			async ({ offsets, asked }) => {
 				const show = hideNavigation()
@@ -1835,42 +1879,47 @@ describe('Navigator', () => {
 			},
 		)
 
-		it('asks the guard one time and issues one go for two events at a refused entry where window.navigation is absent', async () => {
-			const show = hideNavigation()
-			try {
-				const blocked = new Set<string>()
-				const seen: string[] = []
-				const navigator = await start(
-					navigators,
-					(to) => {
-						seen.push(to.path)
-						return !blocked.has(to.path)
-					},
-					['/b', '/c', '/d', '/e'],
-				)
-				const returned = waitForHistory(event)
-				window.history.go(-2)
-				await returned
-				await waitForDelay()
-				for (const { path } of GUARD_ROUTES) blocked.add(path)
-				seen.length = 0
-				const arrived = waitForHistory(event)
-				window.history.back()
-				await arrived
-				window.dispatchEvent(new Event(event))
-				await waitForDelay(250)
-				expect(seen).toEqual(['/b'])
-				expect(read()).toBe('/c')
-				expect(navigator.active?.path).toBe('/c')
-			} finally {
-				show()
-			}
-		})
+		it.for(historyRows)(
+			'asks the guard one time and issues one go for two events at a refused entry where window.navigation is absent',
+			async () => {
+				const show = hideNavigation()
+				try {
+					const blocked = new Set<string>()
+					const seen: string[] = []
+					const navigator = await start(
+						navigators,
+						(to) => {
+							seen.push(to.path)
+							return !blocked.has(to.path)
+						},
+						['/b', '/c', '/d', '/e'],
+					)
+					const returned = waitForHistory(event)
+					window.history.go(-2)
+					await returned
+					await waitForDelay()
+					for (const { path } of GUARD_ROUTES) blocked.add(path)
+					seen.length = 0
+					const arrived = waitForHistory(event)
+					window.history.back()
+					await arrived
+					window.dispatchEvent(new Event(event))
+					await waitForDelay(250)
+					expect(seen).toEqual(['/b'])
+					expect(read()).toBe('/c')
+					expect(navigator.active?.path).toBe('/c')
+				} finally {
+					show()
+				}
+			},
+		)
 
-		it.for([
-			{ presses: 'a Forward press and a go(-2)', offsets: [1, -2] },
-			{ presses: 'a Back press and a go(2)', offsets: [-1, 2] },
-		])(
+		it.for(
+			[
+				{ presses: 'a Forward press and a go(-2)', offsets: [1, -2] },
+				{ presses: 'a Back press and a go(2)', offsets: [-1, 2] },
+			].filter(() => name === 'HistoryDriver'),
+		)(
 			'rests on the middle one of three entries after $presses are refused where window.navigation is absent',
 			async ({ offsets }) => {
 				const show = hideNavigation()
@@ -1973,7 +2022,7 @@ describe('Navigator', () => {
 			async ({ path, events }) => {
 				refusals.pop()?.end()
 				settleHistory(event === 'popstate' ? '/a' : '#/a')
-				const navigator = startNavigator(navigators, GUARD_ROUTES, {
+				const navigator = launch(navigators, GUARD_ROUTES, {
 					history: event === 'popstate',
 					fallback: '/none',
 				})
@@ -2003,20 +2052,61 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/c')
 		})
 
-		it('asks the guard on a popstate, not on a hashchange, after a state without the members of the driver replaces the active one', async () => {
-			const seen: string[] = []
-			const navigator = await start(navigators, (to) => {
-				seen.push(to.path)
-				return true
-			})
-			seen.length = 0
-			window.history.replaceState({ scroll: 1 }, '')
-			window.dispatchEvent(new Event(event))
-			await waitForDelay()
-			// A `hashchange` is read by its address alone, which the write kept.
-			expect(seen).toEqual(event === 'popstate' ? ['/c'] : [])
-			expect(navigator.active?.path).toBe('/c')
-		})
+		it.for(historyRows)(
+			'asks the guard on a popstate, not on a hashchange, after a state without the members of the driver replaces the active one',
+			async () => {
+				const seen: string[] = []
+				const navigator = await start(navigators, (to) => {
+					seen.push(to.path)
+					return true
+				})
+				seen.length = 0
+				window.history.replaceState({ scroll: 1 }, '')
+				window.dispatchEvent(new Event(event))
+				await waitForDelay()
+				// A `hashchange` is read by its address alone, which the write kept.
+				expect(seen).toEqual(event === 'popstate' ? ['/c'] : [])
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
+
+		// A `NavigationDriver` names an entry by its key, which no state changes.
+		it.for(navigationRows)(
+			'asks the guard nothing after a state another writer made replaces the active one',
+			async () => {
+				const seen: string[] = []
+				const navigator = await start(navigators, (to) => {
+					seen.push(to.path)
+					return true
+				})
+				seen.length = 0
+				window.history.replaceState({ scroll: 1 }, '')
+				window.dispatchEvent(new Event('popstate'))
+				window.dispatchEvent(new Event('hashchange'))
+				await waitForDelay()
+				expect(seen).toEqual([])
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
+
+		// Hash mode alone, because the first of these cases dispatches the `popstate` of history mode.
+		it.for(historyRows.filter(() => event === 'hashchange'))(
+			'asks the guard on a popstate after a state without the members of the driver replaces the active one',
+			async () => {
+				const seen: string[] = []
+				const navigator = await start(navigators, (to) => {
+					seen.push(to.path)
+					return true
+				})
+				seen.length = 0
+				window.history.replaceState({ scroll: 1 }, '')
+				window.dispatchEvent(new Event('popstate'))
+				await waitForDelay()
+				expect(seen).toEqual(['/c'])
+				expect(read()).toBe('/c')
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
 
 		it('resolves nothing for a replaced state that spreads the state of the active entry', async () => {
 			const seen: string[] = []
@@ -2139,10 +2229,14 @@ describe('Navigator', () => {
 
 	// A restart is `destroy` on one navigator and a start of the next on the same history entry, the
 	// state a page reload leaves behind.
-	describe('a landing after a restart', () => {
+	describe.for(GUARDED_DRIVERS)('a landing after a restart$over', ({ name, launch }) => {
+		// An empty list registers no case, so each list registers its cases on one driver alone.
+		const historyRows = [name].filter((driver) => driver === 'HistoryDriver')
+		const navigationRows = [name].filter((driver) => driver === 'NavigationDriver')
+
 		it('resolves the entry Back returns to after a restart on a linked entry in hash mode', async () => {
 			await setHash('#/a')
-			const first = startNavigator(navigators, GUARD_ROUTES)
+			const first = launch(navigators, GUARD_ROUTES)
 			const anchor = createAnchor('#/b')
 			try {
 				const linked = waitForHistory('hashchange')
@@ -2152,7 +2246,7 @@ describe('Navigator', () => {
 				anchor.remove()
 			}
 			first.destroy()
-			const navigator = startNavigator(navigators, GUARD_ROUTES)
+			const navigator = launch(navigators, GUARD_ROUTES)
 			expect(navigator.active?.path).toBe('/b')
 			const landed = waitForHistory('hashchange')
 			window.history.back()
@@ -2163,10 +2257,10 @@ describe('Navigator', () => {
 
 		it('resolves the entry Back returns to after a restart on an unwritten entry in history mode', async () => {
 			settleHistory('/a')
-			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			const first = launch(navigators, GUARD_ROUTES, { history: true })
 			first.destroy()
 			window.history.pushState(null, '', '/b')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			const navigator = launch(navigators, GUARD_ROUTES, { history: true })
 			expect(navigator.active?.path).toBe('/b')
 			const landed = waitForHistory('popstate')
 			window.history.back()
@@ -2177,7 +2271,7 @@ describe('Navigator', () => {
 
 		it('emits on each landing of a traversal between two entries with one hash', async () => {
 			await setHash('#/b')
-			const first = startNavigator(navigators, GUARD_ROUTES)
+			const first = launch(navigators, GUARD_ROUTES)
 			const anchor = createAnchor('#/a')
 			try {
 				const linked = waitForHistory('hashchange')
@@ -2189,7 +2283,7 @@ describe('Navigator', () => {
 			window.history.replaceState(window.history.state, '', '#/b')
 			first.destroy()
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
-			startNavigator(navigators, GUARD_ROUTES, { on: { navigate: recorder.handler } })
+			launch(navigators, GUARD_ROUTES, { on: { navigate: recorder.handler } })
 			const returned = waitForHistory('popstate')
 			window.history.back()
 			await returned
@@ -2204,7 +2298,7 @@ describe('Navigator', () => {
 
 		it('resolves nothing on a landing on the active entry when no restore is under way', async () => {
 			settleHistory('/a')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			const navigator = launch(navigators, GUARD_ROUTES, { history: true })
 			navigator.navigate('/b')
 			window.history.pushState(null, '', '/b#app')
 			const recorder = createRecorder<readonly [RouterMatch<PageMeta>]>()
@@ -2216,55 +2310,114 @@ describe('Navigator', () => {
 			expect(navigator.active?.path).toBe('/b')
 		})
 
-		it('leaves the location on a vetoed Back when another start wrote the entry', async () => {
-			settleHistory('/a')
-			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
-			first.navigate('/b')
-			first.destroy()
-			window.history.pushState(null, '', '/c')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
-				history: true,
-				guard: (to) => to.path !== '/b',
-			})
-			await waitForDelay()
-			const landed = waitForHistory('popstate')
-			window.history.back()
-			await landed
-			// No event ends a restore that never begins, so the case waits past the landing of one.
-			await waitForDelay(250)
-			expect(window.location.pathname).toBe('/b')
-			expect(navigator.active?.path).toBe('/c')
-		})
+		// A `HistoryDriver` names an entry by the state it writes there, and restores inside one series.
+		// A `NavigationDriver` writes no state, and restores to any entry by its key.
+		it.for(historyRows)(
+			'leaves the location on a vetoed Back when another start wrote the entry',
+			async () => {
+				settleHistory('/a')
+				const first = launch(navigators, GUARD_ROUTES, { history: true })
+				first.navigate('/b')
+				first.destroy()
+				window.history.pushState(null, '', '/c')
+				const navigator = launch(navigators, GUARD_ROUTES, {
+					history: true,
+					guard: (to) => to.path !== '/b',
+				})
+				await waitForDelay()
+				const landed = waitForHistory('popstate')
+				window.history.back()
+				await landed
+				// No event ends a restore that never begins, so the case waits past the landing of one.
+				await waitForDelay(250)
+				expect(window.location.pathname).toBe('/b')
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
 
-		it('writes one series over the entries it pushes and another at a start on an unwritten entry', () => {
-			settleHistory('/a')
-			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
-			const opened: NavigatorEntry = window.history.state
-			first.navigate('/b')
-			const pushed: NavigatorEntry = window.history.state
-			first.destroy()
-			window.history.pushState(null, '', '/c')
-			startNavigator(navigators, GUARD_ROUTES, { history: true })
-			const reopened: NavigatorEntry = window.history.state
-			expect(opened).toEqual({ index: 0, series: expect.any(String) })
-			expect(pushed).toEqual({ index: 1, series: opened.series })
-			expect(reopened).toEqual({ index: 0, series: expect.any(String) })
-			expect(reopened.series).not.toBe(opened.series)
-		})
+		it.for(historyRows)(
+			'writes one series over the entries it pushes and another at a start on an unwritten entry',
+			() => {
+				settleHistory('/a')
+				const first = launch(navigators, GUARD_ROUTES, { history: true })
+				const opened: NavigatorEntry = window.history.state
+				first.navigate('/b')
+				const pushed: NavigatorEntry = window.history.state
+				first.destroy()
+				window.history.pushState(null, '', '/c')
+				launch(navigators, GUARD_ROUTES, { history: true })
+				const reopened: NavigatorEntry = window.history.state
+				expect(opened).toEqual({ index: 0, series: expect.any(String) })
+				expect(pushed).toEqual({ index: 1, series: opened.series })
+				expect(reopened).toEqual({ index: 0, series: expect.any(String) })
+				expect(reopened.series).not.toBe(opened.series)
+			},
+		)
 
-		it('opens a series at a start on an entry that holds an index and no series', () => {
+		it.for(historyRows)(
+			'opens a series at a start on an entry that holds an index and no series',
+			() => {
+				window.history.replaceState({ index: 7 }, '', '/a')
+				const navigator = launch(navigators, GUARD_ROUTES, { history: true })
+				expect(window.history.state).toEqual({ index: 0, series: expect.any(String) })
+				expect(navigator.active?.path).toBe('/a')
+			},
+		)
+
+		it.for(navigationRows)(
+			'moves the location back on a vetoed Back when another start wrote the entry',
+			async () => {
+				settleHistory('/a')
+				const first = launch(navigators, GUARD_ROUTES, { history: true })
+				first.navigate('/b')
+				first.destroy()
+				window.history.pushState(null, '', '/c')
+				const navigator = launch(navigators, GUARD_ROUTES, {
+					history: true,
+					guard: (to) => to.path !== '/b',
+				})
+				await waitForDelay()
+				const refused = waitForHistory('popstate')
+				window.history.back()
+				await refused
+				await waitForCondition(
+					'the active entry is restored',
+					() => window.location.pathname === '/c',
+				)
+				expect(navigator.active?.path).toBe('/c')
+			},
+		)
+
+		it.for(navigationRows)(
+			'writes no state on the entries it pushes, nor at a start on an unwritten entry',
+			() => {
+				settleHistory('/a')
+				const first = launch(navigators, GUARD_ROUTES, { history: true })
+				const states: unknown[] = [window.history.state]
+				first.navigate('/b')
+				states.push(window.history.state)
+				first.destroy()
+				window.history.pushState(null, '', '/c')
+				launch(navigators, GUARD_ROUTES, { history: true })
+				states.push(window.history.state)
+				expect(states).toEqual([null, null, null])
+				expect(window.location.pathname).toBe('/c')
+			},
+		)
+
+		it.for(navigationRows)('keeps the state of another writer at a start on its entry', () => {
 			window.history.replaceState({ index: 7 }, '', '/a')
-			const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true })
-			expect(window.history.state).toEqual({ index: 0, series: expect.any(String) })
+			const navigator = launch(navigators, GUARD_ROUTES, { history: true })
+			expect(window.history.state).toEqual({ index: 7 })
 			expect(navigator.active?.path).toBe('/a')
 		})
 
 		it('moves the location back on a veto after a restart on an entry the navigator wrote', async () => {
 			settleHistory('/a')
-			const first = startNavigator(navigators, GUARD_ROUTES, { history: true })
+			const first = launch(navigators, GUARD_ROUTES, { history: true })
 			first.navigate('/b')
 			first.destroy()
-			const navigator = startNavigator(navigators, GUARD_ROUTES, {
+			const navigator = launch(navigators, GUARD_ROUTES, {
 				history: true,
 				guard: (to) => to.path !== '/a',
 			})
@@ -2280,10 +2433,10 @@ describe('Navigator', () => {
 		})
 	})
 
-	describe('a navigate from a navigate listener', () => {
+	describe.for(GUARDED_DRIVERS)('a navigate from a navigate listener$over', ({ create }) => {
 		it('runs after the emission, so each listener reads active equal to the match it receives', async () => {
 			settleHistory('/a')
-			const navigator = createNavigator<PageMeta>({ routes: GUARD_ROUTES, history: true })
+			const navigator = create({ routes: GUARD_ROUTES, history: true })
 			navigators.push(navigator)
 			const deliveries: string[] = []
 			navigator.emitter.on('navigate', (match) => {
@@ -2302,7 +2455,7 @@ describe('Navigator', () => {
 
 		it('commits before the outer navigate returns, ahead of a later outer navigate', async () => {
 			settleHistory('/a')
-			const navigator = createNavigator<PageMeta>({ routes: GUARD_ROUTES, history: true })
+			const navigator = create({ routes: GUARD_ROUTES, history: true })
 			navigators.push(navigator)
 			const delivered: string[] = []
 			navigator.emitter.on('navigate', (match) => {
@@ -2320,7 +2473,7 @@ describe('Navigator', () => {
 
 		it('throws at the call for a path on another origin in history mode', async () => {
 			settleHistory('/a')
-			const navigator = createNavigator<PageMeta>({ routes: GUARD_ROUTES, history: true })
+			const navigator = create({ routes: GUARD_ROUTES, history: true })
 			navigators.push(navigator)
 			const thrown: unknown[] = []
 			navigator.emitter.on('navigate', () => {

@@ -282,6 +282,27 @@ export function startNavigator(
 	return navigator
 }
 
+/**
+ * Creates a navigator over a `NavigationDriver` of its own.
+ *
+ * @param options - The options of the navigator; a `driver` in them is replaced
+ * @returns The navigator
+ */
+export function createNavigationNavigator(
+	options: NavigatorOptions<PageMeta>,
+): NavigatorInterface<PageMeta> {
+	return createNavigator<PageMeta>({ ...options, driver: createNavigationDriver() })
+}
+
+/** Creates, tracks, and starts a navigator over a `NavigationDriver` of its own. */
+export function startNavigationNavigator(
+	navigators: Array<NavigatorInterface<PageMeta>>,
+	routes: readonly PageRoute[],
+	options?: Omit<Partial<NavigatorOptions<PageMeta>>, 'routes'>,
+): NavigatorInterface<PageMeta> {
+	return startNavigator(navigators, routes, { ...options, driver: createNavigationDriver() })
+}
+
 /** Describes a guard that answers from a plan and the calls it recorded. */
 export interface ScriptedGuard {
 	readonly guard: NonNullable<NavigatorOptions<PageMeta>['guard']>
@@ -317,15 +338,17 @@ export function createScriptedGuard(
  * @param navigators - The tracked navigators the new one joins
  * @param guard - The guard the navigator asks
  * @param paths - The paths to navigate after `/a`, in order (default `/b`, then `/c`)
+ * @param launch - The function that starts the navigator (default {@link startNavigator})
  * @returns The started navigator
  */
 export async function startGuardedHistory(
 	navigators: Array<NavigatorInterface<PageMeta>>,
 	guard: NonNullable<NavigatorOptions<PageMeta>['guard']>,
 	paths: readonly string[] = ['/b', '/c'],
+	launch: typeof startNavigator = startNavigator,
 ): Promise<NavigatorInterface<PageMeta>> {
 	settleHistory('/a')
-	const navigator = startNavigator(navigators, GUARD_ROUTES, { history: true, guard })
+	const navigator = launch(navigators, GUARD_ROUTES, { history: true, guard })
 	await waitForDelay()
 	for (const path of paths) {
 		navigator.navigate(path)
@@ -340,15 +363,17 @@ export async function startGuardedHistory(
  * @param navigators - The tracked navigators the new one joins
  * @param guard - The guard the navigator asks
  * @param paths - The paths to navigate after `/a`, in order (default `/b`, then `/c`)
+ * @param launch - The function that starts the navigator (default {@link startNavigator})
  * @returns The started navigator
  */
 export async function startGuardedHash(
 	navigators: Array<NavigatorInterface<PageMeta>>,
 	guard: NonNullable<NavigatorOptions<PageMeta>['guard']>,
 	paths: readonly string[] = ['/b', '/c'],
+	launch: typeof startNavigator = startNavigator,
 ): Promise<NavigatorInterface<PageMeta>> {
 	await setHash('#/a')
-	const navigator = startNavigator(navigators, GUARD_ROUTES, { guard })
+	const navigator = launch(navigators, GUARD_ROUTES, { guard })
 	await waitForDelay()
 	for (const path of paths) {
 		navigator.navigate(path)
@@ -380,6 +405,77 @@ export const GUARDED_MODES: readonly GuardedMode[] = Object.freeze([
 		read: () => window.location.hash.slice(1),
 	},
 ])
+
+/**
+ * Reads how many entries lie between the entry shown and the nearest one at a path up to it.
+ *
+ * @param path - The path the address of that entry ends with, in its pathname or its hash
+ * @returns The distance, 0 on such an entry itself
+ */
+export function readPosition(path: string): number {
+	const shown = window.navigation.currentEntry?.index ?? -1
+	const opened = window.navigation
+		.entries()
+		.slice(0, shown + 1)
+		.findLastIndex(({ url }) => url?.endsWith(path))
+	if (opened === -1) throw new Error(`no entry up to the one shown is at ${path}`)
+	return shown - opened
+}
+
+/** Represents one driver the driver-dependent sections run on, with the functions bound to it. */
+export interface GuardedDriver {
+	readonly name: 'HistoryDriver' | 'NavigationDriver'
+	/** Ends the title of a section; empty for the default driver. */
+	readonly over: string
+	readonly create: (options: NavigatorOptions<PageMeta>) => NavigatorInterface<PageMeta>
+	readonly launch: typeof startNavigator
+	readonly startHistory: typeof startGuardedHistory
+	readonly startHash: typeof startGuardedHash
+	/** Reads the state of the entry shown, whose `index` counts the entries from the one at `/a`. */
+	readonly readState: () => unknown
+}
+
+/**
+ * Lists the drivers the driver-dependent sections run on. The default driver is the one a navigator
+ * makes itself when no `driver` option is given.
+ */
+export const GUARDED_DRIVERS: readonly GuardedDriver[] = Object.freeze([
+	{
+		name: 'HistoryDriver',
+		over: '',
+		create: (options) => createNavigator<PageMeta>(options),
+		launch: startNavigator,
+		startHistory: startGuardedHistory,
+		startHash: startGuardedHash,
+		readState: () => window.history.state,
+	},
+	{
+		name: 'NavigationDriver',
+		over: ' over a NavigationDriver',
+		create: createNavigationNavigator,
+		launch: startNavigationNavigator,
+		startHistory: (navigators, guard, paths) =>
+			startGuardedHistory(navigators, guard, paths, startNavigationNavigator),
+		startHash: (navigators, guard, paths) =>
+			startGuardedHash(navigators, guard, paths, startNavigationNavigator),
+		// This driver writes no state, so the browser's own list gives the index.
+		readState: () => ({ index: readPosition('/a') }),
+	},
+])
+
+/** Represents one location mode on one driver. */
+export interface GuardedRow extends GuardedDriver, GuardedMode {}
+
+/** Lists each location mode on each driver, the default driver first. */
+export const GUARDED_ROWS: readonly GuardedRow[] = Object.freeze(
+	GUARDED_DRIVERS.flatMap((driver) =>
+		GUARDED_MODES.map((row) => ({
+			...driver,
+			...row,
+			start: row.mode === 'history' ? driver.startHistory : driver.startHash,
+		})),
+	),
+)
 
 /**
  * Dispatches one history event as a traversal commits, before the browser's own event and before
