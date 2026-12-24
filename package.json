@@ -93,9 +93,9 @@
 		"test:tree": "vitest run --config vite.config.ts --no-cache --project tree"
 	},
 	"dependencies": {
-		"@orkestrel/abort": "^0.0.25",
-		"@orkestrel/contract": "^0.0.32",
-		"@orkestrel/emitter": "^0.0.24"
+		"@orkestrel/abort": "^0.0.26",
+		"@orkestrel/contract": "^0.0.33",
+		"@orkestrel/emitter": "^0.0.25"
 	},
 	"devDependencies": {
 		"@microsoft/api-extractor": "^7.61.2",
@@ -110,7 +110,7 @@
 		"playwright": "^1.66.1",
 		"tla": "0.0.22",
 		"typescript": "^7.1.2",
-		"vite": "^8.4.5",
+		"vite": "^8.4.6",
 		"vitest": "^5.1.2"
 	},
 	"engines": {
